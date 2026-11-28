@@ -3,15 +3,14 @@ using SharpShell.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web;
 using SharpShell.Extensions;
 using SharpShell.Interop;
 using ApkShellext2.Properties;
@@ -22,6 +21,22 @@ using System.Runtime.InteropServices.ComTypes;
 namespace ApkShellext2 {
     public static class Utility {
         private static Mutex checkUpdateMutex = new Mutex(false, @"Local\ApkShellextCheckUpdate");
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        public static Icon BitmapToIcon(Bitmap bitmap) {
+            if (bitmap == null)
+                return null;
+            IntPtr hIcon = bitmap.GetHicon();
+            try {
+                using (Icon tmp = Icon.FromHandle(hIcon)) {
+                    return (Icon)tmp.Clone();
+                }
+            } finally {
+                DestroyIcon(hIcon);
+            }
+        }
 
         /// <summary>
         /// resize bitmap with high quality
@@ -34,12 +49,20 @@ namespace ApkShellext2 {
             // Get better image while stretch
             if (original != null) {
                 Bitmap b = new Bitmap(size.Width, size.Height);
-                using (Graphics g = Graphics.FromImage((Image)b)) {
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                using (Graphics g = Graphics.FromImage(b))
+                using (ImageAttributes wrapMode = new ImageAttributes()) {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.SmoothingMode = SmoothingMode.HighQuality;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    wrapMode.SetWrapMode(WrapMode.TileFlipXY);
 
-                    g.DrawImage(original, 0, 0, size.Width, size.Height);
+                    g.DrawImage(original,
+                        new Rectangle(0, 0, size.Width, size.Height),
+                        0, 0, original.Width, original.Height,
+                        GraphicsUnit.Pixel,
+                        wrapMode);
                 }
                 return b;
             } else {
@@ -103,34 +126,39 @@ namespace ApkShellext2 {
         static object getRegisterySetting(string key, object defValue) {
             string assembly_name = Assembly.GetExecutingAssembly().GetName().Name;
             try {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\" + assembly_name))
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\" + assembly_name)) {
+                    if (k == null)
+                        return defValue;
                     return k.GetValue(key, defValue);
-            }catch (Exception ex) {
+                }
+            } catch (Exception ex) {
                 Logging.Log("Error happens during reading settings :" + ex.Message);
                 return defValue;
             }
         }
 
         public static int getRegistrySetting(string key, int defValue = 0) {
-            return (int)getRegisterySetting(key,defValue);
+            return (int)getRegisterySetting(key, defValue);
         }
 
         public static string getRegistrySettingString(string key, string defValue = "") {
-            return (string)getRegisterySetting(key,defValue);
+            return (string)getRegisterySetting(key, defValue);
         }
 
 #pragma warning disable CS0162 // Unreachable code detected
         public static string GetSetting(string key, string defvalue = "") {
             if (UseRegisteryForSettings) {
-                return getRegisterySetting(key, defvalue).ToString();
+                object val = getRegisterySetting(key, defvalue);
+                return val != null ? val.ToString() : defvalue;
             } else {
-                return Settings.Default[key].ToString();
+                object val = Settings.Default[key];
+                return val != null ? val.ToString() : defvalue;
             }
         }
 
         public static void SaveSetting(string key, object value) {
             if (UseRegisteryForSettings) {
-                setRegistrySettingString(key, value.ToString());
+                setRegistrySettingString(key, value != null ? value.ToString() : "");
             } else {
                 Settings.Default[key] = value;
                 Settings.Default.Save();
@@ -139,66 +167,20 @@ namespace ApkShellext2 {
 #pragma warning restore CS0162 // Unreachable code detected
         #endregion
 
-        #region Resolve resource dll by internal resource
-        // buffer for loaded resource dll;
-        private static int _bufCultureInfoLCID;
-        private static byte[] _binResourceDll;
-
         /// <summary>
-        /// This hook up is trying to resolve the resource dll which is including inside 
-        /// the main assembly.
-        /// The purpose is for keeping a singal dll release including language resource.
-        /// The language resource dll will be generated once resouce file get updated,
-        /// and will copied into Resources folder after first time build.
-        /// So once any language resouce get changed, need 2 times build to get the new 
-        /// resource dll included.
-        /// </summary>
-        public static void HookResolveResourceDll() {
-            AppDomain.CurrentDomain.AssemblyResolve += new ResolveEventHandler(ResourceDllResolveEventHandler);
-        }
-
-        public static Assembly ResourceDllResolveEventHandler(object sender, ResolveEventArgs args) {
-            Log(null, "Localize", "Resolve resource dll " + args.Name);
-            AssemblyName MissingAssembly = new AssemblyName(args.Name);
-            CultureInfo ci = Thread.CurrentThread.CurrentCulture;
-            if (_bufCultureInfoLCID != ci.LCID) {
-                string resourceName = "ApkShellext2.Resources." + ci.Name.Replace("-", "_") + "." + MissingAssembly.Name + ".dll";
-
-                Log(null, "Localize", "Extracting resource dll: " + resourceName);
-                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName)) {
-                    if (stream == null)
-                        return null;
-                    _binResourceDll = new BinaryReader(stream).ReadBytes((int)stream.Length);
-                    _bufCultureInfoLCID = ci.LCID;
-                }
-            }
-            Log(null, "Localize", "Loading culture dll with " + new CultureInfo(_bufCultureInfoLCID).DisplayName);
-            return Assembly.Load(_binResourceDll);
-        }
-
-        #endregion
-
-        /// <summary>
-        /// Load Resource Dll and set the culture info
-        /// Resource Dll is buffered in static byte array in this class
-        /// This is needed before any thread loading localize string
+        /// Set the resource culture used for localized UI strings without mutating the host thread culture.
         /// </summary>
         public static void Localize() {
-            //HookResolveResourceDll();
             string lang = Utility.GetSetting("Language", "en-US");
-            if (lang != Thread.CurrentThread.CurrentUICulture.Name) {
+            if (Resources.Culture == null || !string.Equals(Resources.Culture.Name, lang, StringComparison.OrdinalIgnoreCase)) {
                 try {
-                    Thread.CurrentThread.CurrentCulture = new CultureInfo(lang);
-                    Thread.CurrentThread.CurrentUICulture = new CultureInfo(lang);
+                    Resources.Culture = new CultureInfo(lang);
                 } catch {
-                    lang = "en-US";
-                    Thread.CurrentThread.CurrentCulture = new CultureInfo(lang);
-                    Thread.CurrentThread.CurrentUICulture = new CultureInfo(lang);
+                    Resources.Culture = new CultureInfo("en-US");
                 } finally {
-                    Log(null, "Localize", "Set current Thread culture to " + Thread.CurrentThread.CurrentCulture.DisplayName);
+                    Log(null, "Localize", "Set Resources culture to " + Resources.Culture.DisplayName);
                 }
             }
-            
         }
 
         /// <summary>
@@ -224,88 +206,70 @@ namespace ApkShellext2 {
         }
 
         public static void CheckUpdate() {
+            bool acquired = false;
             try {
-                checkUpdateMutex.WaitOne();
-                DateTime t = DateTime.Parse(Utility.GetSetting("LastCheckUpdateTime", "0"));
-                if (t < System.DateTime.Today) {
-                    Utility.SaveSetting("LastCheckUpdateTime", System.DateTime.Today.ToString());
-                    Thread thUpdate = new Thread(new ThreadStart(() => { Utility.getLatestVersion(); }));
+                try {
+                    acquired = checkUpdateMutex.WaitOne(0);
+                } catch (AbandonedMutexException) {
+                    acquired = true;
+                }
+                if (!acquired)
+                    return;
+
+                DateTime t;
+                if (!DateTime.TryParse(Utility.GetSetting("LastCheckUpdateTime", ""), CultureInfo.InvariantCulture, DateTimeStyles.None, out t)) {
+                    t = DateTime.MinValue;
+                }
+                if (t < DateTime.Today) {
+                    Utility.SaveSetting("LastCheckUpdateTime", DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                    Thread thUpdate = new Thread(new ThreadStart(() => { Utility.getLatestVersion(); })) {
+                        IsBackground = true
+                    };
                     thUpdate.Start();
                 }
-            } catch { } finally {
-                checkUpdateMutex.ReleaseMutex();
+            } catch (Exception ex) {
+                Log(null, "Update", "Error in CheckUpdate: " + ex.Message);
+            } finally {
+                if (acquired) {
+                    checkUpdateMutex.ReleaseMutex();
+                }
             }
         }
 
         public static void getLatestVersion() {
             try {
-                byte[] buf = new byte[1024];
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
                 HttpWebRequest request = (HttpWebRequest)WebRequest.Create(Properties.NonLocalizeResources.urlGithubHomeLatest);
-                // execute the request
-                HttpWebResponse response = (HttpWebResponse)
-                    request.GetResponse();
-                // we will read data via the response stream
-                Stream resStream = response.GetResponseStream();
-                int count = resStream.Read(buf, 0, buf.Length);
-                string s = "";
-                if (count != 0) {
-                    s = Encoding.ASCII.GetString(buf, 0, count);
+                request.Timeout = 10000;
+                request.ReadWriteTimeout = 10000;
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                using (Stream resStream = response.GetResponseStream()) {
+                    if (resStream == null)
+                        return;
+                    using (StreamReader reader = new StreamReader(resStream, Encoding.UTF8)) {
+                        char[] buf = new char[128];
+                        int count = reader.Read(buf, 0, buf.Length);
+                        string s = new string(buf, 0, count).Trim();
+                        Version parsedVersion;
+                        if (!string.IsNullOrEmpty(s) && Version.TryParse(s, out parsedVersion)) {
+                            Utility.SaveSetting("LatestVersion", s);
+                            Log(null, "Update", "Get the latest version :" + s);
+                        } else {
+                            Log(null, "Update", "Invalid latest version string received.");
+                        }
+                    }
                 }
-                s = Regex.Replace(s, @"\t|\n|\r", "");
-                Utility.SaveSetting("LatestVersion", s);
-                Log(null, "Update", "Get the latest version :" + s);
             } catch (Exception ex) {
                 Log(null, "Update", "Error During check update:" + ex.Message);
             }
         }
 
         public static bool NewVersionAvailible() {
-            string[] latestV = Utility.GetSetting("LatestVersion").Split(new Char[] { '.' });
-            if (latestV.Length != 4)
+            Version latestVersion;
+            if (!Version.TryParse(Utility.GetSetting("LatestVersion"), out latestVersion))
                 return false;
-            string[] curV = Assembly.GetExecutingAssembly().GetName().Version.ToString().Split(new Char[] { '.' });
-            // version number should be always 4 parts
-            for (int i = 0; i < latestV.Length; i++) {
-                if (latestV[i] != curV[i]) {
-                    if (float.Parse(latestV[i]) > float.Parse(curV[i]))
-                        return true;
-                    break;
-                }
-            }
-            return false;
-        }
-
-        // http://stackoverflow.com/questions/6803073/get-local-ip-address
-        //public static string LocalIPAddress() {
-        //    IPHostEntry host;
-        //    string localIP = "";
-        //    host = Dns.GetHostEntry(Dns.GetHostName());
-        //    foreach (IPAddress ip in host.AddressList) {
-        //        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) {
-        //            localIP = ip.ToString();
-        //            break;
-        //        }
-        //    }
-        //    return localIP;
-        //}
-
-        public static string GetMd5Hash(MD5 md5Hash, string input) {
-
-            // Convert the input string to a byte array and compute the hash. 
-            byte[] data = md5Hash.ComputeHash(Encoding.UTF8.GetBytes(input));
-
-            // Create a new Stringbuilder to collect the bytes 
-            // and create a string.
-            StringBuilder sBuilder = new StringBuilder();
-
-            // Loop through each byte of the hashed data  
-            // and format each one as a hexadecimal string. 
-            for (int i = 0; i < data.Length; i++) {
-                sBuilder.Append(data[i].ToString("x2"));
-            }
-
-            // Return the hexadecimal string, only left 6 chars 
-            return sBuilder.ToString().Substring(0,6);
+            Version currentVersion = Assembly.GetExecutingAssembly().GetName().Version;
+            return latestVersion > currentVersion;
         }
 
         public static Bitmap AppTypeIcon(AppPackageReader.AppType type) {
@@ -325,12 +289,19 @@ namespace ApkShellext2 {
         // Overlay icon
         public static Bitmap CombineBitmap(Bitmap backgroud, Bitmap foreground, Rectangle backgroundPos, Rectangle foregroundPos, Size outputSize) {
             Bitmap b = new Bitmap(outputSize.Width, outputSize.Height);
-            using (Graphics g = Graphics.FromImage(b)) {
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                g.DrawImage(backgroud, backgroundPos);
-                g.DrawImage(foreground, foregroundPos);
+            using (Graphics g = Graphics.FromImage(b))
+            using (ImageAttributes wrapMode = new ImageAttributes()) {
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                wrapMode.SetWrapMode(WrapMode.TileFlipXY);
+                if (backgroud != null) {
+                    g.DrawImage(backgroud, backgroundPos, 0, 0, backgroud.Width, backgroud.Height, GraphicsUnit.Pixel, wrapMode);
+                }
+                if (foreground != null) {
+                    g.DrawImage(foreground, foregroundPos, 0, 0, foreground.Width, foreground.Height, GraphicsUnit.Pixel, wrapMode);
+                }
                 return b;
             }
         }

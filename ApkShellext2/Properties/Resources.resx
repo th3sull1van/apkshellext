@@ -315,6 +315,9 @@ By checking this, rename app file as %AppName%_%Version%_%Revision%, otherwise, 
   <data name="strSupportAdaptiveIcon" xml:space="preserve">
     <value>Support Adaptive Icon (beta)</value>
   </data>
+  <data name="strAdaptiveIconMask" xml:space="preserve">
+    <value>Adaptive icon mask:</value>
+  </data>
   <data name="strEnableLog" xml:space="preserve">
     <value>Enable debug logging</value>
   </data>

@@ -1,24 +1,20 @@
 ﻿using ApkQuickReader;
 using ApkShellext2.Properties;
 using Microsoft.Win32;
-using QRCoder;
 using SharpShell.Attributes;
 using SharpShell.Diagnostics;
 using SharpShell.Extensions;
 using SharpShell.ServerRegistration;
 using SharpShell.SharpContextMenu;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
-using System.Net;
-using System.Web;
-using System.Collections.Specialized;
-using System.Globalization;
 using System.Diagnostics;
 using System.Xml;
 using Microsoft.VisualBasic;
@@ -32,6 +28,31 @@ namespace ApkShellext2 {
     [COMServerAssociation(AssociationType.ClassOfExtension, ".appxbundle")]
     [COMServerAssociation(AssociationType.ClassOfExtension, ".appx")]
     public class ApkContextMenu : SharpContextMenu {
+        private static readonly HashSet<string> ReservedDeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
+
+        private static Bitmap ResizeResource(Bitmap src, int size) {
+            using (src) {
+                return Utility.ResizeBitmap(src, size);
+            }
+        }
+
+        private static string StripInvalidFileNameChars(string input) {
+            if (string.IsNullOrEmpty(input))
+                return "";
+            char[] invalidChars = Path.GetInvalidFileNameChars();
+            StringBuilder sb = new StringBuilder(input.Length);
+            foreach (char c in input) {
+                if (c <= 0x1F || Array.IndexOf(invalidChars, c) >= 0)
+                    continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
         /// <summary>
         /// Determines whether this instance can a shell context show menu, given the specified selected file list.
         /// </summary>
@@ -62,26 +83,30 @@ namespace ApkShellext2 {
 
             bool hasapk = false, hasipa = false, hasappx = false, hasappxbundle = false;
             foreach (var p in SelectedItemPaths) {
-                if (p.EndsWith(AppPackageReader.extAPK))
+                if (p.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase))
                     hasapk = true;
-                if (p.EndsWith(AppPackageReader.extIPA))
+                if (p.EndsWith(AppPackageReader.extIPA, StringComparison.OrdinalIgnoreCase))
                     hasipa = true;
-                if (p.EndsWith(AppPackageReader.extAPPX))
+                if (p.EndsWith(AppPackageReader.extAPPX, StringComparison.OrdinalIgnoreCase))
                     hasappx = true;
-                if (p.EndsWith(AppPackageReader.extAPPXBUNDLE))
+                if (p.EndsWith(AppPackageReader.extAPPXBUNDLE, StringComparison.OrdinalIgnoreCase))
                     hasappxbundle = true;
-            };
+            }
 
             bool singleSelected = SelectedItemPaths.Count() == 1;
             string appname = "";
             if (singleSelected) {
-                using (AppPackageReader reader = AppPackageReader.Read(SelectedItemPaths.ElementAt(0)))
-                    appname = reader.AppName;
+                try {
+                    using (AppPackageReader reader = AppPackageReader.Read(SelectedItemPaths.ElementAt(0)))
+                        appname = reader.AppName;
+                } catch (Exception ex) {
+                    Log("Error reading app name: " + ex.Message);
+                }
             }
 
             #region Rename Menu
             ToolStripMenuItem renameMenu = new ToolStripMenuItem() {
-                Image = Utility.ResizeBitmap(Properties.NonLocalizeResources.iconRename, size)
+                Image = ResizeResource(Properties.NonLocalizeResources.iconRename, size)
             };
 
             if (singleSelected) {
@@ -99,14 +124,14 @@ namespace ApkShellext2 {
 
             renameMenu.Click += (sender, args) => renameWithVersion();
             mainMenu.DropDownItems.Add(renameMenu);
-            
+
             #endregion
 
             #region Dump menu
             if (hasapk) {
                 var dumpMenu = new ToolStripMenuItem {
                     Text = Resources.menuDump,
-                    Image = Utility.ResizeBitmap(NonLocalizeResources.output, size),
+                    Image = ResizeResource(NonLocalizeResources.output, size),
                 };
                 var manifestMenu = new ToolStripMenuItem {
                     Text = Resources.menuDumpManifest,
@@ -127,29 +152,27 @@ namespace ApkShellext2 {
             if (hasapk) {
                 #region APK Menu
                 ToolStripMenuItem storeMenu = new ToolStripMenuItem {
-                    Text = Resources.strSearchStore,
-                    Image = Utility.ResizeBitmap(NonLocalizeResources.iconGooglePlay, size)
+                    Text = Resources.strSearchStore
                 };
 
                 ToolStripMenuItem subMenu = null;
-                appname = singleSelected ? appname : AppPackageReader.extAPK;
+                string apkLabel = singleSelected ? appname : AppPackageReader.extAPK;
 
                 if (Utility.GetSetting("ShowGooglePlay", "True") == "True") {
                     subMenu = new ToolStripMenuItem {
-                        Text = string.Format(Resources.menuGotoGooglePlay, appname),
-                        Image = Utility.ResizeBitmap(NonLocalizeResources.iconGooglePlay, size)
+                        Text = string.Format(Resources.menuGotoGooglePlay, apkLabel),
+                        Image = ResizeResource(NonLocalizeResources.iconGooglePlay, size)
                     };
 
                     subMenu.Click += (sender, args) => gotoGooglePlay();
                     storeMenu.DropDownItems.Add(subMenu);
                     subMenu.Enabled = singleSelected || (Utility.GetSetting("ShowAppStoreWhenMultiSelected", "True") == "True");
-
                 }
 
                 if (Utility.GetSetting("ShowAmazonStore", "True") == "True") {
                     subMenu = new ToolStripMenuItem {
-                        Text = string.Format(Resources.menuGotoAmazonAppStore, appname),
-                        Image = Utility.ResizeBitmap(NonLocalizeResources.iconAmazonStore, size)
+                        Text = string.Format(Resources.menuGotoAmazonAppStore, apkLabel),
+                        Image = ResizeResource(NonLocalizeResources.iconAmazonStore, size)
                     };
 
                     subMenu.Click += (sender, args) => gotoAmazonAppStore();
@@ -159,8 +182,8 @@ namespace ApkShellext2 {
 
                 if (Utility.GetSetting("ShowApkMirror", "False") == "True") {
                     subMenu = new ToolStripMenuItem {
-                        Text = string.Format(Resources.menuGotoApkMirror, appname),
-                        Image = Utility.ResizeBitmap(NonLocalizeResources.iconApkMirror, size)
+                        Text = string.Format(Resources.menuGotoApkMirror, apkLabel),
+                        Image = ResizeResource(NonLocalizeResources.iconApkMirror, size)
                     };
                     subMenu.Click += (sender, args) => gotoApkMirror();
                     storeMenu.DropDownItems.Add(subMenu);
@@ -168,84 +191,46 @@ namespace ApkShellext2 {
                 }
 
                 if (storeMenu.DropDownItems.Count > 0) {
+                    storeMenu.Image = ResizeResource(NonLocalizeResources.iconGooglePlay, size);
                     mainMenu.DropDownItems.Add(storeMenu);
+                } else {
+                    storeMenu.Dispose();
                 }
                 #endregion
             }
             if (hasipa && Utility.GetSetting("ShowAppleStore", "True") == "True") {
                 #region AppleStore Menu
-                appname = singleSelected ? appname : AppPackageReader.extIPA;
+                string ipaLabel = singleSelected ? appname : AppPackageReader.extIPA;
                 var appleMenu = new ToolStripMenuItem {
-                    Text = string.Format(Resources.menuGotoAppleAppStore, appname),
-                    Image = Utility.ResizeBitmap(NonLocalizeResources.iconAppStore, size)
+                    Text = string.Format(Resources.menuGotoAppleAppStore, ipaLabel),
+                    Image = ResizeResource(NonLocalizeResources.iconAppStore, size)
                 };
                 appleMenu.Click += (sender, args) => gotoAppleStore();
                 mainMenu.DropDownItems.Add(appleMenu);
                 appleMenu.Enabled = singleSelected ||
-                Utility.GetSetting("ShowAppStoreWhenMultiSelected", "True") == "True";
+                    Utility.GetSetting("ShowAppStoreWhenMultiSelected", "True") == "True";
                 #endregion
             }
 
             if ((hasappx || hasappxbundle) && Utility.GetSetting("ShowMSStore", "True") == "True") {
                 #region MS Store Menu
-                appname = singleSelected ? appname :
+                string msLabel = singleSelected ? appname :
                     (AppPackageReader.extAPPX + @"/" + AppPackageReader.extAPPXBUNDLE);
                 var msMenu = new ToolStripMenuItem {
-                    Text = string.Format(Resources.menuGotoMicrosoftStore, appname),
-                    Image = Utility.ResizeBitmap(NonLocalizeResources.iconMSStore, size)
+                    Text = string.Format(Resources.menuGotoMicrosoftStore, msLabel),
+                    Image = ResizeResource(NonLocalizeResources.iconMSStore, size)
                 };
                 msMenu.Click += (sender, args) => gotoMicrosoftStore();
                 mainMenu.DropDownItems.Add(msMenu);
                 msMenu.Enabled = singleSelected ||
-                Utility.GetSetting("ShowAppStoreWhenMultiSelected", "True") == "True";
+                    Utility.GetSetting("ShowAppStoreWhenMultiSelected", "True") == "True";
                 #endregion
             }
-
-            #region Barcode
-            /* Not enabled yet
-            var barcodeMenu = new ToolStripMenuItem();
-            barcodeMenu.Text = Resources.strScanToDownload;
-            barcodeMenu.Image = Utility.ResizeBitmap(Resources.QR_Scan, size);
-            barcodeMenu.Enabled = false;
-            if (SelectedItemPaths.Count() == 1) {
-                barcodeMenu.Enabled = true;
-                var barcode = new ToolStripMenuItem();
-
-                string md5;
-                using (MD5 md5Hash = MD5.Create()) {
-                    md5 = Utility.GetMd5Hash(md5Hash, SelectedItemPaths.First());
-                }
-
-                try {
-                    // Notice service regarding the path
-                    using (var client = new WebClient()) {
-                        var values = new NameValueCollection();
-                        client.QueryString.Add("md5", md5);
-                        client.QueryString.Add("path", SelectedItemPaths.First());
-                        client.BaseAddress = "http://localhost:42728";
-                        client.UploadValues("", values);
-                    }
-
-                    string url = @"http://" + Utility.LocalIPAddress() + @":42728/" + md5;
-                    QRCodeGenerator qrGenerator = new QRCodeGenerator();
-                    QRCodeGenerator.QRCode qrCode = qrGenerator.CreateQrCode(url, QRCodeGenerator.ECCLevel.M);
-                    barcode.Image = qrCode.GetGraphic(5);
-
-                    barcodeMenu.DropDownItems.Add(barcode);
-                    barcode.Click += (sender,args) => gotoDownload();
-                } catch (Exception ex) {
-                    Log(ex.Message);
-                    barcodeMenu.Enabled = false;
-                }
-            }
-            mainMenu.DropDownItems.Add(barcodeMenu);
-            */
-            #endregion
 
             #region Preferences Menu
             var settingsMenu = new ToolStripMenuItem {
                 Text = Resources.menuPreferences,
-                Image = Utility.ResizeBitmap(Properties.NonLocalizeResources.logo, size)
+                Image = ResizeResource(Properties.NonLocalizeResources.logo, size)
             };
             if (mainMenu.DropDownItems.Count > 1) {
                 mainMenu.DropDownItems.Add("-");
@@ -255,28 +240,45 @@ namespace ApkShellext2 {
             #endregion
 
             #region Mainmenu Icon
-            if (Utility.GetSetting("ShowMenuIcon","True")=="True") {
+            if (Utility.GetSetting("ShowMenuIcon", "True") == "True") {
                 // if choose multiple files, will create a icon with upto 3 icons together
+                Bitmap b = null;
                 try { // draw multiple icons
                     int totalIconToDraw = (SelectedItemPaths.Count() > 3) ? 3 : SelectedItemPaths.Count();
-                    Bitmap b = new Bitmap(size, size);
-                    for (int i = 0; i < totalIconToDraw; i++) {
-                        using (AppPackageReader reader = AppPackageReader.Read(SelectedItemPaths.ElementAt(totalIconToDraw - i - 1)))
-                        using (Graphics g = Graphics.FromImage((Image)b)) {
-                            reader.setFlag("ImageSize", size);
-                            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                            g.DrawImage(reader.Icon, i * 3, i * 3, size - 2 * totalIconToDraw, size - 2 * totalIconToDraw);
+                    b = new Bitmap(size, size);
+                    bool anyDrawn = false;
+                    using (Graphics g = Graphics.FromImage(b)) {
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                        for (int i = 0; i < totalIconToDraw; i++) {
+                            using (AppPackageReader reader = AppPackageReader.Read(SelectedItemPaths.ElementAt(totalIconToDraw - i - 1))) {
+                                reader.setFlag("ImageSize", size);
+                                using (Bitmap icon = reader.Icon) {
+                                    if (icon != null) {
+                                        g.DrawImage(icon, i * 3, i * 3, size - 2 * totalIconToDraw, size - 2 * totalIconToDraw);
+                                        anyDrawn = true;
+                                    }
+                                }
+                            }
                         }
                     }
-                    mainMenu.Image = b;
+                    if (anyDrawn) {
+                        mainMenu.Image = b;
+                        b = null;
+                    } else {
+                        b.Dispose();
+                        b = null;
+                        mainMenu.Image = ResizeResource(Properties.NonLocalizeResources.logo, size);
+                    }
                 } catch (Exception ex) {
-                    mainMenu.Image = Utility.ResizeBitmap(Properties.NonLocalizeResources.logo, size);
+                    if (b != null)
+                        b.Dispose();
+                    mainMenu.Image = ResizeResource(Properties.NonLocalizeResources.logo, size);
                     Log("Error happens during extracting icon " + ex.Message);
                 }
             } else {
-                mainMenu.Image = Utility.ResizeBitmap(Properties.NonLocalizeResources.logo, size);
+                mainMenu.Image = ResizeResource(Properties.NonLocalizeResources.logo, size);
             }
             #endregion
 
@@ -286,46 +288,46 @@ namespace ApkShellext2 {
             return menu;
         }
 
-        //private void gotoDownload() {
-        //    string md5;
-        //    using (MD5 md5Hash = MD5.Create()) {
-        //        md5 = Utility.GetMd5Hash(md5Hash, SelectedItemPaths.First());
-        //    }
-        //    System.Diagnostics.Process.Start(@"http://" + Utility.LocalIPAddress() + @":42728/" + md5);
-        //}
-
         /// <summary>
         /// get the new filename for renaming function
         /// </summary>
         /// <returns></returns>
         private string getNewFileName(string path) {
-            //bool key_RenameWithVersionCode = Settings.DefaultRenameWithVersionCode) == 1);
             string suffix = Path.GetExtension(path);
             string newFileName = "";
             string renamePattern = Utility.GetSetting("RenamePattern", NonLocalizeResources.strRenamePatternDefault);
-            bool isapk = SelectedItemPaths.ElementAt(0).EndsWith(".apk");
-            bool isipa = SelectedItemPaths.ElementAt(0).EndsWith(".ipa");
 
             try {
-                using (AppPackageReader reader = AppPackageReader.Read(path)) {                    
-                    newFileName = ReplaceVariables(renamePattern,reader);
+                using (AppPackageReader reader = AppPackageReader.Read(path)) {
+                    newFileName = ReplaceVariables(renamePattern, reader);
                 }
 
-                newFileName = Regex.Replace(newFileName, @"[\/:*?""<>|-]+", ""); // remove invalid chars
-                if (Utility.GetSetting("ReplaceSpace")=="True") {
-                    newFileName = Regex.Replace(newFileName, @"\s+", "_");
+                newFileName = StripInvalidFileNameChars(newFileName);
+                if (Utility.GetSetting("ReplaceSpace") == "True") {
+                    string replaceChar = StripInvalidFileNameChars(Utility.GetSetting("ReplaceSpaceChar", "_"));
+                    newFileName = Regex.Replace(newFileName, @"\s+", replaceChar);
                 }
+                newFileName = newFileName.TrimEnd('.', ' ');
+                if (string.IsNullOrEmpty(newFileName))
+                    return "";
+
+                int firstDot = newFileName.IndexOf('.');
+                string baseSegment = firstDot >= 0 ? newFileName.Substring(0, firstDot) : newFileName;
+                if (ReservedDeviceNames.Contains(baseSegment)) {
+                    newFileName = "_" + newFileName;
+                }
+
                 string oldFileName = Path.GetFileName(path);
                 string folderPath = Path.GetDirectoryName(path);
                 string tmpFileName = newFileName + suffix;
 
                 int i = 0;
-                while (File.Exists(folderPath + @"\" + tmpFileName) &&
-                    (tmpFileName != oldFileName)) {
+                while (File.Exists(Path.Combine(folderPath, tmpFileName)) &&
+                    !string.Equals(tmpFileName, oldFileName, StringComparison.OrdinalIgnoreCase)) {
                     i++;
                     tmpFileName = newFileName + "_(" + i.ToString() + ")" + suffix;
                 }
-                newFileName = folderPath + @"\" + tmpFileName;
+                newFileName = Path.Combine(folderPath, tmpFileName);
             } catch {
                 newFileName = "";
             }
@@ -334,44 +336,62 @@ namespace ApkShellext2 {
 
         private void dumpXML() {
             string xml = Interaction.InputBox(Resources.strDumpXMLPrompt, Resources.strDumpXML);
+            if (string.IsNullOrWhiteSpace(xml))
+                return;
             foreach (var path in SelectedItemPaths) {
-                dumpXML(path, xml);
+                if (path.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase)) {
+                    dumpXML(path, xml);
+                }
             }
         }
 
         private void dumpXML(string apk, string xml) {
-            using (ApkReader reader = (ApkReader)AppPackageReader.Read(apk)) {
-                try {
+            if (!apk.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase))
+                return;
+            try {
+                using (AppPackageReader baseReader = AppPackageReader.Read(apk)) {
+                    ApkReader reader = baseReader as ApkReader;
+                    if (reader == null)
+                        return;
                     XmlDocument doc = reader.ExtractCompressedXml(xml);
-                    string filepath = apk + "." + Regex.Replace(xml, @"[\/:*?""<>|-]+", "_"); // remove invalid chars
+                    if (doc == null)
+                        return;
+                    string safeXmlName = Regex.Replace(xml, @"[\/:*?""<>|]+", "_");
+                    string filepath = apk + "." + safeXmlName;
                     XmlWriterSettings setting = new XmlWriterSettings();
                     setting.Indent = true;
-                    XmlWriter writer = XmlWriter.Create(filepath,setting);
-                    doc.WriteTo(writer);
-                    writer.Close();
-                } catch (Exception ex) {
-                    Log(ex.Message + "\nError happens during extracting " + xml + " in " + apk);
+                    using (XmlWriter writer = XmlWriter.Create(filepath, setting)) {
+                        doc.WriteTo(writer);
+                    }
                 }
+            } catch (Exception ex) {
+                Log(ex.Message + "\nError happens during extracting " + xml + " in " + apk);
             }
         }
 
         private void dumpManifest() {
             foreach (var path in SelectedItemPaths) {
-                dumpXML(path, "androidmanifest.xml");
+                if (path.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase)) {
+                    dumpXML(path, "androidmanifest.xml");
+                }
             }
         }
 
         public static string ReplaceVariables(string ori, AppPackageReader reader) {
+            if (string.IsNullOrEmpty(ori))
+                return "";
             string[] tokens = ori.Split(new char[] { '%' });
-            string newstr = "";
+            StringBuilder newstr = new StringBuilder(ori.Length);
             bool inpattern = false;
-            foreach(string t in tokens) {
+            foreach (string t in tokens) {
                 if (!inpattern) {
-                    newstr = newstr + t;
+                    newstr.Append(t);
                 } else {
                     string replacement = "";
                     if (t == NonLocalizeResources.varAppName)
                         replacement = reader.AppName;
+                    else if (t == NonLocalizeResources.varAppid)
+                        replacement = reader.AppID;
                     else if (t == NonLocalizeResources.varPackage)
                         replacement = reader.PackageName;
                     else if (t == NonLocalizeResources.varPublisher)
@@ -394,32 +414,36 @@ namespace ApkShellext2 {
                     else if (reader.Type == AppPackageReader.AppType.AndroidApp) {
                         try {
                             var apkreader = reader as ApkReader;
-                            string regstr = NonLocalizeResources.varAttribute;
-                            Regex rx = new Regex(regstr);
-                            Match m = rx.Match(t);
-                            if (m.Success) {
-                                string tag = m.Groups[1].Value;
-                                string attr = m.Groups[2].Value;
-                                replacement = apkreader.QuickSearchManifestXml(tag, attr);
+                            if (apkreader != null) {
+                                string regstr = NonLocalizeResources.varAttribute;
+                                Regex rx = new Regex(regstr, RegexOptions.None, TimeSpan.FromSeconds(1));
+                                Match m = rx.Match(t);
+                                if (m.Success) {
+                                    string tag = m.Groups[1].Value;
+                                    string attr = m.Groups[2].Value;
+                                    replacement = apkreader.QuickSearchManifestXml(tag, attr);
+                                }
                             }
                         } catch (Exception ex) {
                             Utility.Log(null, "Replace variables", ex.Message + "\nError happens during replacing " + NonLocalizeResources.varAttribute);
                         }
                     }
-                    newstr = newstr + replacement;
+                    newstr.Append(replacement);
                 }
                 inpattern = !inpattern;
             }
             if (inpattern) {
                 Utility.Log(null, "Replace variable", "% is not in pair.");
             }
-            return newstr;
+            return newstr.ToString();
         }
 
         private void renameWithVersion() {
             foreach (var path in SelectedItemPaths) {
                 try {
                     string newFilename = getNewFileName(path);
+                    if (string.IsNullOrEmpty(newFilename) || string.Equals(path, newFilename, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     File.Move(path, newFilename);
                 } catch (Exception e) {
                     Log("Exception happens during rename: " + e.Message);
@@ -427,63 +451,95 @@ namespace ApkShellext2 {
             }
         }
 
+        private void OpenStoreUrl(string urlTemplate, string rawParam) {
+            if (string.IsNullOrWhiteSpace(rawParam))
+                return;
+            string url = string.Format(urlTemplate, Uri.EscapeDataString(rawParam.Trim()));
+            Uri uri;
+            if (Uri.TryCreate(url, UriKind.Absolute, out uri) && uri.Scheme == Uri.UriSchemeHttps) {
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+        }
+
         private void gotoGooglePlay() {
             foreach (var p in SelectedItemPaths) {
-                using (ApkReader reader = new ApkReader(p)) {
-                    string package = reader.PackageName;
-                    Process.Start(string.Format(Properties.NonLocalizeResources.urlGooglePlay, package));
+                if (!p.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try {
+                    using (ApkReader reader = new ApkReader(p)) {
+                        OpenStoreUrl(Properties.NonLocalizeResources.urlGooglePlay, reader.PackageName);
+                    }
+                } catch (Exception ex) {
+                    Log("Error opening Google Play for " + Path.GetFileName(p) + ": " + ex.Message);
                 }
             }
         }
 
         private void gotoAmazonAppStore() {
             foreach (var p in SelectedItemPaths) {
-                using (ApkReader reader = new ApkReader(p)) {
-                    string package = reader.PackageName;
-                    Process.Start(string.Format(Properties.NonLocalizeResources.urlAmazonAppStore, package));
+                if (!p.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try {
+                    using (ApkReader reader = new ApkReader(p)) {
+                        OpenStoreUrl(Properties.NonLocalizeResources.urlAmazonAppStore, reader.PackageName);
+                    }
+                } catch (Exception ex) {
+                    Log("Error opening Amazon AppStore for " + Path.GetFileName(p) + ": " + ex.Message);
                 }
             }
         }
 
         private void gotoApkMirror() {
             foreach (var p in SelectedItemPaths) {
-                using (ApkReader reader = new ApkReader(p)) {
-                    string package = reader.PackageName;
-                    Process.Start(string.Format(Properties.NonLocalizeResources.urlApkMirror, reader.Publisher, package));
+                if (!p.EndsWith(AppPackageReader.extAPK, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try {
+                    using (ApkReader reader = new ApkReader(p)) {
+                        OpenStoreUrl(Properties.NonLocalizeResources.urlApkMirror, reader.PackageName);
+                    }
+                } catch (Exception ex) {
+                    Log("Error opening ApkMirror for " + Path.GetFileName(p) + ": " + ex.Message);
                 }
             }
         }
 
         private void gotoAppleStore() {
             foreach (var p in SelectedItemPaths) {
-                if (p.EndsWith(AppPackageReader.extIPA)) {
+                if (!p.EndsWith(AppPackageReader.extIPA, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try {
                     using (IpaReader reader = AppPackageReader.Read(p) as IpaReader) {
-                        try {
-                            Process.Start(string.Format(Properties.NonLocalizeResources.urlAppleStore, reader.AppID));
-                        } catch (Exception ex) {
-                            Log(Path.GetFileName(p) + ex.Message + Environment.NewLine + "Cannot get appid.");
+                        if (reader != null) {
+                            OpenStoreUrl(Properties.NonLocalizeResources.urlAppleStore, reader.AppID);
                         }
                     }
+                } catch (Exception ex) {
+                    Log(Path.GetFileName(p) + " " + ex.Message + Environment.NewLine + "Cannot get appid.");
                 }
             }
         }
 
         private void gotoMicrosoftStore() {
             foreach (var p in SelectedItemPaths) {
-                if (p.EndsWith(AppPackageReader.extAPPX) || p.EndsWith(AppPackageReader.extAPPXBUNDLE)) {
+                if (!p.EndsWith(AppPackageReader.extAPPX, StringComparison.OrdinalIgnoreCase) &&
+                    !p.EndsWith(AppPackageReader.extAPPXBUNDLE, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try {
                     using (AppPackageReader reader = AppPackageReader.Read(p)) {
-                        string package = reader.PackageName;
-                        CultureInfo ci = System.Threading.Thread.CurrentThread.CurrentCulture;
-                        Process.Start(string.Format(Properties.NonLocalizeResources.urlMicrosoftStore,reader.AppID));
+                        string query = !string.IsNullOrWhiteSpace(reader.AppID) ? reader.AppID : reader.PackageName;
+                        OpenStoreUrl(Properties.NonLocalizeResources.urlMicrosoftStore, query);
                     }
+                } catch (Exception ex) {
+                    Log("Error opening Microsoft Store for " + Path.GetFileName(p) + ": " + ex.Message);
                 }
             }
         }
 
         private void showSettings() {
-            Preferences settingForm = new Preferences();
-            settingForm.currentFile = SelectedItemPaths.ElementAt(0);
-            settingForm.ShowDialog();
+            using (Preferences settingForm = new Preferences()) {
+                settingForm.currentFile = SelectedItemPaths.ElementAt(0);
+                settingForm.ShowDialog();
+            }
         }
 
         [CustomRegisterFunction]
@@ -492,14 +548,14 @@ namespace ApkShellext2 {
 
             #region Clean up older versions registry
             try {
-                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"\CLSID\" +
+                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"CLSID\" +
                     type.GUID.ToRegistryString() + @"\InprocServer32")) {
                     if (key != null && key.GetSubKeyNames().Count() != 0) {
                         Console.WriteLine("Found old version in registry, cleaning up ...");
                         foreach (var k in key.GetSubKeyNames()) {
                             if (k != type.Assembly.GetName().Version.ToString()) {
-                                Registry.ClassesRoot.DeleteSubKeyTree(@"\CLSID\" +
-                        type.GUID.ToRegistryString() + @"\InprocServer32\" + k);
+                                Registry.ClassesRoot.DeleteSubKeyTree(@"CLSID\" +
+                                    type.GUID.ToRegistryString() + @"\InprocServer32\" + k);
                             }
                         }
                     }

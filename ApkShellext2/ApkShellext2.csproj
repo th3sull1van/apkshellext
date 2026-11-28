@@ -1,89 +1,58 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
-<Project ToolsVersion="12.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
-    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
     <ProjectGuid>{091659BA-A36B-45D5-AAF2-3CE764453FF2}</ProjectGuid>
     <OutputType>Library</OutputType>
-    <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>ApkShellext2</RootNamespace>
     <AssemblyName>ApkShellext2</AssemblyName>
-    <TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
-    <FileAlignment>512</FileAlignment>
-    <NuGetPackageImportStamp>
-    </NuGetPackageImportStamp>
-    <TargetFrameworkProfile />
+    <TargetFramework>net48</TargetFramework>
+    <Configurations>Debug;Debug2;Release</Configurations>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <SignAssembly Condition="Exists('apkshellext2.key.snk')">true</SignAssembly>
+    <AssemblyOriginatorKeyFile>apkshellext2.key.snk</AssemblyOriginatorKeyFile>
+    <RunPostBuildEvent>OnBuildSuccess</RunPostBuildEvent>
   </PropertyGroup>
-  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|AnyCPU'">
     <DebugSymbols>true</DebugSymbols>
     <DebugType>full</DebugType>
     <Optimize>false</Optimize>
-    <OutputPath>bin\Debug\</OutputPath>
     <DefineConstants>TRACE;DEBUG</DefineConstants>
-    <ErrorReport>prompt</ErrorReport>
-    <WarningLevel>4</WarningLevel>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <RegisterForComInterop>false</RegisterForComInterop>
-    <UseVSHostingProcess>false</UseVSHostingProcess>
-    <Prefer32Bit>false</Prefer32Bit>
-  </PropertyGroup>
-  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
-    <DebugType>pdbonly</DebugType>
-    <Optimize>true</Optimize>
-    <OutputPath>bin\Release\</OutputPath>
-    <DefineConstants>
-    </DefineConstants>
-    <ErrorReport>prompt</ErrorReport>
-    <WarningLevel>4</WarningLevel>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Prefer32Bit>false</Prefer32Bit>
-  </PropertyGroup>
-  <PropertyGroup>
-    <SignAssembly>true</SignAssembly>
-  </PropertyGroup>
-  <PropertyGroup>
-    <AssemblyOriginatorKeyFile>apkshellext2.key.pfx</AssemblyOriginatorKeyFile>
-  </PropertyGroup>
-  <PropertyGroup>
-    <RunPostBuildEvent>OnBuildSuccess</RunPostBuildEvent>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug2|AnyCPU'">
     <DebugSymbols>true</DebugSymbols>
-    <OutputPath>bin\Debug2\</OutputPath>
-    <DefineConstants>TRACE;DEBUG</DefineConstants>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DebugType>full</DebugType>
-    <PlatformTarget>AnyCPU</PlatformTarget>
-    <UseVSHostingProcess>false</UseVSHostingProcess>
-    <ErrorReport>prompt</ErrorReport>
-    <CodeAnalysisRuleSet>MinimumRecommendedRules.ruleset</CodeAnalysisRuleSet>
+    <Optimize>false</Optimize>
+    <DefineConstants>TRACE;DEBUG</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Release|AnyCPU'">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants></DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Google.Protobuf, Version=3.8.0.0, Culture=neutral, PublicKeyToken=a7d26565bac4d604, processorArchitecture=MSIL">
-      <HintPath>..\packages\Google.Protobuf.3.8.0\lib\net45\Google.Protobuf.dll</HintPath>
-    </Reference>
-    <Reference Include="Microsoft.VisualBasic" />
-    <Reference Include="PresentationCore" />
-    <Reference Include="PresentationFramework" />
-    <Reference Include="System" />
-    <Reference Include="System.ComponentModel.Composition" />
-    <Reference Include="System.Configuration" />
-    <Reference Include="System.Core" />
-    <Reference Include="System.Drawing" />
-    <Reference Include="System.EnterpriseServices" />
-    <Reference Include="System.Security" />
-    <Reference Include="System.Web" />
-    <Reference Include="System.Windows.Forms" />
-    <Reference Include="System.Xml.Linq" />
-    <Reference Include="System.Data.DataSetExtensions" />
-    <Reference Include="Microsoft.CSharp" />
-    <Reference Include="System.Data" />
-    <Reference Include="System.Xml" />
-    <Reference Include="WindowsBase" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="ApkChunk.cs" />
+    <Reference Include="Microsoft.VisualBasic" />
+    <Reference Include="System.ComponentModel.Composition" />
+    <Reference Include="System.Configuration" />
+    <Reference Include="System.Data.DataSetExtensions" />
+    <Reference Include="System.EnterpriseServices" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Security" />
+    <Reference Include="System.Web" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="ApkQuickReader.cs" />
     <Compile Include="ApkIconHandler.cs" />
     <Compile Include="ApkInfoTipHandler.cs" />
@@ -133,7 +102,6 @@
       <DesignTimeSharedInput>True</DesignTimeSharedInput>
       <DependentUpon>Settings.settings</DependentUpon>
     </Compile>
-    <Compile Include="QRCoder\QRCoder\QRCoder.cs" />
     <Compile Include="Properties\Settings.cs" />
     <Compile Include="SharpShell\SharpShell\SharpShell\Attributes\AssociationType.cs" />
     <Compile Include="SharpShell\SharpShell\SharpShell\Attributes\COMServerAssociationAttribute.cs" />
@@ -372,47 +340,6 @@
     <Compile Include="SharpShell\SharpShell\SharpShell\SharpShellServer.cs" />
     <Compile Include="SharpShell\SharpShell\SharpShell\SharpThumbnailHandler\SharpThumbnailHandler.cs" />
     <Compile Include="SharpShell\SharpShell\SharpShell\ShellExtInitServer.cs" />
-    <Compile Include="SharpZipLib\src\Checksums\Adler32.cs" />
-    <Compile Include="SharpZipLib\src\Checksums\CRC32.cs" />
-    <Compile Include="SharpZipLib\src\Checksums\IChecksum.cs" />
-    <Compile Include="SharpZipLib\src\Checksums\StrangeCRC.cs" />
-    <Compile Include="SharpZipLib\src\Core\FileSystemScanner.cs" />
-    <Compile Include="SharpZipLib\src\Core\INameTransform.cs" />
-    <Compile Include="SharpZipLib\src\Core\IScanFilter.cs" />
-    <Compile Include="SharpZipLib\src\Core\NameFilter.cs" />
-    <Compile Include="SharpZipLib\src\Core\PathFilter.cs" />
-    <Compile Include="SharpZipLib\src\Core\StreamUtils.cs" />
-    <Compile Include="SharpZipLib\src\Core\WindowsPathUtils.cs" />
-    <Compile Include="SharpZipLib\src\Encryption\PkzipClassic.cs" />
-    <Compile Include="SharpZipLib\src\Encryption\ZipAESStream.cs" />
-    <Compile Include="SharpZipLib\src\Encryption\ZipAESTransform.cs" />
-    <Compile Include="SharpZipLib\src\SharpZipBaseException.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\Deflater.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\DeflaterConstants.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\DeflaterEngine.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\DeflaterHuffman.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\DeflaterPending.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\Inflater.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\InflaterDynHeader.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\InflaterHuffmanTree.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\PendingBuffer.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\Streams\DeflaterOutputStream.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\Streams\InflaterInputStream.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\Streams\OutputWindow.cs" />
-    <Compile Include="SharpZipLib\src\Zip\Compression\Streams\StreamManipulator.cs" />
-    <Compile Include="SharpZipLib\src\Zip\FastZip.cs" />
-    <Compile Include="SharpZipLib\src\Zip\IEntryFactory.cs" />
-    <Compile Include="SharpZipLib\src\Zip\WindowsNameTransform.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipConstants.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipEntry.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipEntryFactory.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipException.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipExtraData.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipFile.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipHelperStream.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipInputStream.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipNameTransform.cs" />
-    <Compile Include="SharpZipLib\src\Zip\ZipOutputStream.cs" />
     <Compile Include="SVG\Source\Basic Shapes\SvgCircle.cs" />
     <Compile Include="SVG\Source\Basic Shapes\SvgEllipse.cs" />
     <Compile Include="SVG\Source\Basic Shapes\SvgImage.cs" />
@@ -655,9 +582,14 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Resources\Patreon_Mark_Coral.jpg" />
-    <Content Include="WebP-wrapper\WebPTest\libwebp_x64.dll" />
-    <Content Include="WebP-wrapper\WebPTest\libwebp_x86.dll" />
-    <None Include="apkshellext2.key.pfx" />
+    <Content Include="Native\libwebp_x64.dll">
+      <Link>libwebp_x64.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Native\libwebp_x86.dll">
+      <Link>libwebp_x86.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <None Include="app.config">
       <SubType>Designer</SubType>
     </None>
@@ -668,10 +600,7 @@
     <None Include="Resources\play.png" />
     <None Include="Resources\rename.png" />
     <None Include="Resources\GitHub.png" />
-    <EmbeddedResource Include="Properties\NonLocalizeResources.resx">
-      <Generator>ResXFileCodeGenerator</Generator>
-      <LastGenOutput>NonLocalizeResources.Designer.cs</LastGenOutput>
-    </EmbeddedResource>
+    <EmbeddedResource Include="Properties\NonLocalizeResources.resx" />
     <EmbeddedResource Include="Properties\Resources.ar-SA.resx" />
     <EmbeddedResource Include="Properties\Resources.de-DE.resx" />
     <EmbeddedResource Include="Properties\Resources.el-GR.resx" />
@@ -685,9 +614,13 @@
     <EmbeddedResource Include="Properties\Resources.es-ES.resx">
       <SubType>Designer</SubType>
     </EmbeddedResource>
+    <EmbeddedResource Include="Properties\Resources.my-MM.resx" />
+    <EmbeddedResource Include="Properties\Resources.nl-NL.resx" />
+    <EmbeddedResource Include="Properties\Resources.pl-PL.resx" />
     <EmbeddedResource Include="Properties\Resources.pt-PT.resx" />
     <EmbeddedResource Include="Properties\Resources.ru-RU.resx" />
     <EmbeddedResource Include="Properties\Resources.tr-TR.resx" />
+    <EmbeddedResource Include="Properties\Resources.uk-UA.resx" />
     <EmbeddedResource Include="Properties\Resources.zh-TW.resx" />
     <None Include="Resources\Apple.png" />
     <None Include="Resources\Android.png" />
@@ -729,43 +662,9 @@
   <ItemGroup>
     <Service Include="{508349B6-6B84-4DF5-91F0-309BEEBAD82D}" />
   </ItemGroup>
-  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
-  <PropertyGroup>
-    <PreBuildEvent>
-    </PreBuildEvent>
-  </PropertyGroup>
-  <PropertyGroup>
-    <PostBuildEvent>copy /Y $(ProjectDir)\Resources\install.bat  $(TargetDir)
-copy /Y $(ProjectDir)\Resources\restart_explorer.bat  $(TargetDir)
-copy /Y $(ProjectDir)\Resources\uninstall.bat  $(TargetDir)
-copy /Y $(ProjectDir)\WebP-wrapper\WebPTest\libwebp_*.dll $(TargetDir)
-if $(ConfigurationName) == Release (
-"C:\Program Files\7-Zip\7z.exe" a ApkShellext2.7z ApkShellext2.dll *.bat libwebp_*.dll
-"C:\Program Files\7-Zip\7z.exe" a ar-SA.7z ar-SA
-"C:\Program Files\7-Zip\7z.exe" a de-DE.7z de-DE
-"C:\Program Files\7-Zip\7z.exe" a el-GR.7z el-GR
-"C:\Program Files\7-Zip\7z.exe" a es-ES.7z es-ES
-"C:\Program Files\7-Zip\7z.exe" a fa-IR.7z fa-IR
-"C:\Program Files\7-Zip\7z.exe" a  fr-FR.7z fr-FR
-"C:\Program Files\7-Zip\7z.exe" a  he-IL.7z he-IL
-"C:\Program Files\7-Zip\7z.exe" a  it-IT.7z it-IT
-"C:\Program Files\7-Zip\7z.exe" a  ja-JP.7z ja-JP
-"C:\Program Files\7-Zip\7z.exe" a  ko-KR.7z ko-KR
-"C:\Program Files\7-Zip\7z.exe" a  pt-PT.7z pt-PT
-"C:\Program Files\7-Zip\7z.exe" a  ru-RU.7z ru-RU
-"C:\Program Files\7-Zip\7z.exe" a  tr-TR.7z tr-TR
-"C:\Program Files\7-Zip\7z.exe" a zh-CN.7z zh-CN
-"C:\Program Files\7-Zip\7z.exe" a zh-TW.7z zh-TW
-) else (
-copy /Y $(ProjectDir)\Resources\debug.bat  $(TargetDir)
-)
-start $(TargetDir)</PostBuildEvent>
-  </PropertyGroup>
-  <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
-       Other similar extension points exist, see Microsoft.Common.targets.
-  <Target Name="BeforeBuild">
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+    <Copy SourceFiles="$(ProjectDir)Resources\install.bat;$(ProjectDir)Resources\restart_explorer.bat;$(ProjectDir)Resources\uninstall.bat;$(ProjectDir)Native\libwebp_x64.dll;$(ProjectDir)Native\libwebp_x86.dll" DestinationFolder="$(TargetDir)" />
+    <Copy Condition="'$(Configuration)' != 'Release'" SourceFiles="$(ProjectDir)Resources\debug.bat" DestinationFolder="$(TargetDir)" />
+    <Exec Condition="'$(Configuration)' == 'Release' And Exists('C:\Program Files\7-Zip\7z.exe')" WorkingDirectory="$(TargetDir)" Command="&quot;C:\Program Files\7-Zip\7z.exe&quot; a ApkShellext2.7z ApkShellext2.dll libwebp_*.dll *.bat&#xD;&#xA;for %%L in (ar-SA de-DE el-GR es-ES fa-IR fr-FR he-IL it-IT ja-JP ko-KR my-MM nl-NL pl-PL pt-PT ru-RU tr-TR uk-UA zh-CN zh-TW) do if exist &quot;%%L&quot; &quot;C:\Program Files\7-Zip\7z.exe&quot; a &quot;%%L.7z&quot; &quot;%%L&quot;" />
   </Target>
-  <Target Name="AfterBuild">
-  </Target>
-  -->
 </Project>

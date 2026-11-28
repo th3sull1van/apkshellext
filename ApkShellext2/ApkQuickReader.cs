@@ -1,11 +1,11 @@
 ﻿using ApkShellext2;
-using ICSharpCode.SharpZipLib.Zip;
 using System;
 using System.Collections;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using Media = System.Windows.Media;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Diagnostics;
@@ -1122,7 +1122,7 @@ namespace ApkQuickReader
 
     public class ApkReader : AppPackageReader
     {
-        private ZipFile zip;
+        private ZipArchive zip;
         private byte[] resources;
         private byte[] manifest;
 
@@ -1150,23 +1150,39 @@ namespace ApkQuickReader
         /// <param name="culture"></param>
         public ApkReader(string filename, string culture = "") {
             FileName = filename;
-            openStream(new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read));
+            FileStream fs = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try {
+                openStream(fs, false);
+            } catch {
+                Dispose();
+                fs.Dispose();
+                throw;
+            }
         }
 
         public ApkReader(Stream stream, string culture = "") {
             Log("Opening apk from stream");
-            openStream(stream);
+            try {
+                openStream(stream, true);
+            } catch {
+                Dispose();
+                throw;
+            }
         }
 
-        private void openStream(Stream stream) {
-            zip = new ZipFile(stream);
-            ZipEntry en = zip.GetEntry(AndroidManifestXML);
-            BinaryReader s = new BinaryReader(zip.GetInputStream(en));
-            manifest = s.ReadBytes((int)en.Size);
+        private void openStream(Stream stream, bool leaveOpen) {
+            zip = OpenZipArchive(stream, leaveOpen);
+            ZipArchiveEntry en = FindZipEntry(zip, AndroidManifestXML);
+            if (en == null)
+                throw new EntryPointNotFoundException("Cannot find " + AndroidManifestXML);
+            manifest = ReadZipEntryBytes(en, MaxManifestBytes);
 
-            en = zip.GetEntry(Resources_arsc);
-            s = new BinaryReader(zip.GetInputStream(en));
-            resources = s.ReadBytes((int)en.Size);
+            en = FindZipEntry(zip, Resources_arsc);
+            if (en != null) {
+                resources = ReadZipEntryBytes(en, MaxManifestBytes);
+            } else {
+                resources = new byte[0];
+            }
         }
 
         public override AppPackageReader.AppType Type {
@@ -1192,12 +1208,14 @@ namespace ApkQuickReader
         public override string Publisher {
             get {
                 string[] names = PackageName.Split(new char[] { '.' });
+                if (names.Length <= 1)
+                    return "";
                 string[] Slice = new List<string>(names).GetRange(0, names.Length - 1).ToArray();
                 return string.Join(".", Slice);
             }
         }
 
-        public override Bitmap Icon => getImage(TagApplication, AttrIcon, new Size(64, 64));
+        public override Bitmap Icon => getImage(TagApplication, AttrIcon, new Size(256, 256));
 
         public override string PackageName => getAttribute(TagManifest, AttrPackage);
         public bool Debuggable => getAttribute(TagApplication, AttrDebuggable) == ConstTrue;
@@ -1251,29 +1269,44 @@ namespace ApkQuickReader
         /// <param name="path">png or xml file within apk zip</param>
         /// <returns>Bitmap or </returns>
         public Bitmap getImage(string path, Size size) {
-            ZipEntry iconz;
-            if (zip.FindEntry(path, true) > 0) {
-                iconz = zip.GetEntry(path);
-                if (path.EndsWith(".png") || path.EndsWith(".jpg") || path.EndsWith(".jpeg") || 
-                    path.EndsWith(".gif") || path.EndsWith(".tif") || path.EndsWith(".tiff")) {
-                    return Utility.ResizeBitmap((Bitmap)Image.FromStream(zip.GetInputStream(iconz)),size);
-                } else if (path.EndsWith(".webp")) {
+            if (string.IsNullOrEmpty(path)) {
+                return null;
+            }
+            ZipArchiveEntry iconz = FindZipEntry(zip, path);
+            if (iconz != null) {
+                if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".tif", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".tiff", StringComparison.OrdinalIgnoreCase)) {
+                    byte[] imgBytes = ReadZipEntryBytes(iconz, MaxImageBytes);
+                    using (MemoryStream ms = new MemoryStream(imgBytes))
+                    using (Bitmap raw = LoadDetachedBitmap(ms)) {
+                        return Utility.ResizeBitmap(raw, size);
+                    }
+                } else if (path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) {
                     WebP webp = new WebP();
-                    byte[] bytes = new BinaryReader(zip.GetInputStream(iconz)).ReadBytes((int)iconz.Size);
-                    //webp.Decode(bytes).Save(FileName+".webp");
-                    return Utility.ResizeBitmap(webp.Decode(bytes),size);
-                } else if (path.EndsWith(".xml")) {
+                    byte[] bytes = ReadZipEntryBytes(iconz, MaxImageBytes);
+                    using (Bitmap decoded = webp.Decode(bytes)) {
+                        return Utility.ResizeBitmap(decoded, size);
+                    }
+                } else if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) {
                     XmlDocument doc = ExtractCompressedXml(path);
-                    if (doc.FirstChild.Name == "adaptive-icon") {
+                    XmlElement root = doc != null ? doc.DocumentElement : null;
+                    if (root == null) {
+                        throw new Exception("Empty XML image file " + path);
+                    }
+                    if (root.Name == "adaptive-icon") {
                         return parseAdaptiveIcon(doc, size);
-                    } else if (doc.FirstChild.Name == "vector") { // this is a vectordrawable
+                    } else if (root.Name == "vector") { // this is a vectordrawable
                         return parseVectorDrawable(doc, size);
-                    } else if (doc.FirstChild.Name == "shape") {
+                    } else if (root.Name == "shape") {
                         return parseShape(doc, size);
-                    } else if (doc.FirstChild.Name == "layer-list") {
+                    } else if (root.Name == "layer-list") {
                         return parseLayerDrawable(doc, size);
                     } else {
-                        throw new Exception("unsupported image file " + path + " with tag " + doc.FirstChild.Name);
+                        throw new Exception("unsupported image file " + path + " with tag " + root.Name);
                     }
                 }
             }
@@ -1281,110 +1314,290 @@ namespace ApkQuickReader
         }
 
         private Bitmap parseLayerDrawable(XmlNode node, Size size) {
+            List<Bitmap> bitmapList = new List<Bitmap>();
+            Bitmap bmp = null;
             try {
                 XmlNodeList nl = node.SelectNodes("/layer-list/item");
-                List<Bitmap> bitmapList = new List<Bitmap>(nl.Count);
+                if (nl == null) {
+                    return null;
+                }
                 foreach (XmlElement e in nl) {
                     if (e.HasAttribute("drawable")) {
                         Bitmap b = getImage(e.GetAttribute("drawable"), size);
-                        bitmapList.Add(b);
+                        if (b != null) {
+                            bitmapList.Add(b);
+                        }
                     } else {
                         XmlElement shape = (XmlElement)e.SelectSingleNode("shape");
                         if (shape != null) {
-                            bitmapList.Add(parseShape(shape, size));
+                            Bitmap sb = parseShape(shape, size);
+                            if (sb != null) {
+                                bitmapList.Add(sb);
+                            }
                         } else {
-                            throw new Exception("unrecorgnized element in layer-list.");
+                            throw new Exception("unrecognized element in layer-list.");
                         }
                     }
                 }
-                Bitmap bmp = new Bitmap(size.Width, size.Height);
-                Graphics g = Graphics.FromImage(bmp);
-                foreach (Bitmap b in bitmapList) {
-                    g.DrawImage(Utility.ResizeBitmap(b, new Size(bmp.Width, bmp.Height)), 0, 0);
+                bmp = new Bitmap(size.Width, size.Height);
+                using (Graphics g = Graphics.FromImage(bmp)) {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    Rectangle destRect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+                    foreach (Bitmap b in bitmapList) {
+                        g.DrawImage(b, destRect);
+                    }
                 }
-                return bmp;
+                Bitmap result = bmp;
+                bmp = null;
+                return result;
             } catch (Exception ex) {
+                if (bmp != null) {
+                    bmp.Dispose();
+                }
                 throw new Exception(ex.Message + "\nError happens during parsing layer-list: " + node.InnerXml);
+            } finally {
+                foreach (Bitmap b in bitmapList) {
+                    if (b != null) {
+                        b.Dispose();
+                    }
+                }
+            }
+        }
+
+        private static Color applyAlpha(Color color, float alpha) {
+            if (alpha >= 1f) return color;
+            if (alpha <= 0f) return Color.FromArgb(0, color.R, color.G, color.B);
+            int a = (int)Math.Round(color.A * alpha);
+            if (a < 0) a = 0;
+            if (a > 255) a = 255;
+            return Color.FromArgb(a, color.R, color.G, color.B);
+        }
+
+        private void renderVectorNode(Graphics g, XmlElement parent) {
+            foreach (XmlNode child in parent.ChildNodes) {
+                XmlElement elem = child as XmlElement;
+                if (elem == null) {
+                    continue;
+                }
+                if (elem.Name == "group") {
+                    GraphicsState state = g.Save();
+                    try {
+                        float translateX = 0f, translateY = 0f, pivotX = 0f, pivotY = 0f, rotation = 0f;
+                        float scaleX = 1f, scaleY = 1f;
+                        if (elem.HasAttribute("translateX"))
+                            float.TryParse(elem.GetAttribute("translateX"), NumberStyles.Float, CultureInfo.InvariantCulture, out translateX);
+                        if (elem.HasAttribute("translateY"))
+                            float.TryParse(elem.GetAttribute("translateY"), NumberStyles.Float, CultureInfo.InvariantCulture, out translateY);
+                        if (elem.HasAttribute("pivotX"))
+                            float.TryParse(elem.GetAttribute("pivotX"), NumberStyles.Float, CultureInfo.InvariantCulture, out pivotX);
+                        if (elem.HasAttribute("pivotY"))
+                            float.TryParse(elem.GetAttribute("pivotY"), NumberStyles.Float, CultureInfo.InvariantCulture, out pivotY);
+                        if (elem.HasAttribute("rotation"))
+                            float.TryParse(elem.GetAttribute("rotation"), NumberStyles.Float, CultureInfo.InvariantCulture, out rotation);
+                        if (elem.HasAttribute("scaleX"))
+                            float.TryParse(elem.GetAttribute("scaleX"), NumberStyles.Float, CultureInfo.InvariantCulture, out scaleX);
+                        if (elem.HasAttribute("scaleY"))
+                            float.TryParse(elem.GetAttribute("scaleY"), NumberStyles.Float, CultureInfo.InvariantCulture, out scaleY);
+
+                        if (translateX != 0f || translateY != 0f || pivotX != 0f || pivotY != 0f)
+                            g.TranslateTransform(translateX + pivotX, translateY + pivotY);
+                        if (rotation != 0f)
+                            g.RotateTransform(rotation);
+                        if (scaleX != 1f || scaleY != 1f)
+                            g.ScaleTransform(scaleX, scaleY);
+                        if (pivotX != 0f || pivotY != 0f)
+                            g.TranslateTransform(-pivotX, -pivotY);
+
+                        renderVectorNode(g, elem);
+                    } finally {
+                        g.Restore(state);
+                    }
+                } else if (elem.Name == "path") {
+                    string pathdata = elem.GetAttribute("pathData");
+                    if (string.IsNullOrWhiteSpace(pathdata)) {
+                        continue;
+                    }
+                    using (GraphicsPath gpath = VectorDrawableRender.Convert2Path(pathdata)) {
+                        string fillTypeAttr = elem.GetAttribute("fillType");
+                        if (string.Equals(fillTypeAttr, "1", StringComparison.Ordinal) ||
+                            string.Equals(fillTypeAttr, "evenOdd", StringComparison.OrdinalIgnoreCase)) {
+                            gpath.FillMode = FillMode.Alternate;
+                        } else {
+                            gpath.FillMode = FillMode.Winding;
+                        }
+
+                        float fillAlpha = 1f;
+                        if (elem.HasAttribute("fillAlpha")) {
+                            float.TryParse(elem.GetAttribute("fillAlpha"), NumberStyles.Float, CultureInfo.InvariantCulture, out fillAlpha);
+                        }
+
+                        bool hasFill = elem.HasAttribute("fillColor");
+                        bool hasStroke = elem.HasAttribute("strokeColor");
+
+                        if (hasFill || !hasStroke) {
+                            Brush fill = null;
+                            try {
+                                if (hasFill) {
+                                    string fillcolor = elem.GetAttribute("fillColor");
+                                    if (fillcolor.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) { // gradient
+                                        fill = parseGradient(fillcolor, fillAlpha);
+                                    } else {
+                                        fill = new SolidBrush(applyAlpha(stringToColor(fillcolor), fillAlpha));
+                                    }
+                                } else {
+                                    fill = new SolidBrush(applyAlpha(System.Drawing.Color.Black, fillAlpha));
+                                }
+                                if (fill != null) {
+                                    g.FillPath(fill, gpath);
+                                }
+                            } finally {
+                                if (fill != null) {
+                                    fill.Dispose();
+                                }
+                            }
+                        }
+
+                        if (hasStroke) {
+                            float strokeWidth = 1f;
+                            if (elem.HasAttribute("strokeWidth")) {
+                                float.TryParse(elem.GetAttribute("strokeWidth"), NumberStyles.Float, CultureInfo.InvariantCulture, out strokeWidth);
+                            }
+                            if (strokeWidth > 0f) {
+                                float strokeAlpha = 1f;
+                                if (elem.HasAttribute("strokeAlpha")) {
+                                    float.TryParse(elem.GetAttribute("strokeAlpha"), NumberStyles.Float, CultureInfo.InvariantCulture, out strokeAlpha);
+                                }
+                                Color strokeColor = applyAlpha(stringToColor(elem.GetAttribute("strokeColor")), strokeAlpha);
+                                using (Pen pen = new Pen(strokeColor, strokeWidth)) {
+                                    string cap = elem.GetAttribute("strokeLineCap");
+                                    if (cap == "1" || string.Equals(cap, "round", StringComparison.OrdinalIgnoreCase)) {
+                                        pen.StartCap = LineCap.Round;
+                                        pen.EndCap = LineCap.Round;
+                                    } else if (cap == "2" || string.Equals(cap, "square", StringComparison.OrdinalIgnoreCase)) {
+                                        pen.StartCap = LineCap.Square;
+                                        pen.EndCap = LineCap.Square;
+                                    }
+                                    string join = elem.GetAttribute("strokeLineJoin");
+                                    if (join == "1" || string.Equals(join, "round", StringComparison.OrdinalIgnoreCase)) {
+                                        pen.LineJoin = LineJoin.Round;
+                                    } else if (join == "2" || string.Equals(join, "bevel", StringComparison.OrdinalIgnoreCase)) {
+                                        pen.LineJoin = LineJoin.Bevel;
+                                    }
+                                    g.DrawPath(pen, gpath);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         private Bitmap parseVectorDrawable(XmlNode node, Size size) {
+            Bitmap b = null;
             try {
                 XmlElement vector = (XmlElement)node.SelectSingleNode("/vector");
-                float viewportWidth = 0, viewportHeight = 0;
-                int width = 0, height = 0;
-                GraphicsUnit units = GraphicsUnit.Display;
-                if (vector.HasAttribute("viewportWidth")) {
-                    viewportWidth = Convert.ToSingle(vector.GetAttribute("viewportWidth"));
+                if (vector == null) {
+                    throw new Exception("Missing <vector> element.");
                 }
-                if (vector.HasAttribute("viewportHeight")) {
-                    viewportHeight = Convert.ToSingle(vector.GetAttribute("viewportHeight"));
-                    if (viewportWidth == 0) viewportWidth = viewportHeight;
+                float vpWidth = 0, vpHeight = 0;
+                if (vector.HasAttribute(viewportWidth)) {
+                    float.TryParse(vector.GetAttribute(viewportWidth), NumberStyles.Float, CultureInfo.InvariantCulture, out vpWidth);
+                }
+                if (vector.HasAttribute(viewportHeight)) {
+                    float.TryParse(vector.GetAttribute(viewportHeight), NumberStyles.Float, CultureInfo.InvariantCulture, out vpHeight);
+                    if (vpWidth <= 0) vpWidth = vpHeight;
                 } else {
-                    viewportHeight = viewportWidth;
+                    vpHeight = vpWidth;
                 }
-                if (vector.HasAttribute("width")) {
-                    string ori = vector.GetAttribute("width");
-                    try {
-                        width = int.Parse(ori);
-                    } catch {
-                        string strunit = ori.Substring(ori.Length -2);
-                        width = int.Parse(ori.Substring(0, ori.Length - 2));
-                        switch (strunit) {
-                            case "dp":
-                                units = GraphicsUnit.Display;
-                                break;
-                            case "in":
-                                units = GraphicsUnit.Inch;
-                                break;
-                            case "mm":
-                                units = GraphicsUnit.Millimeter;
-                                break;
-                            case "px":
-                                units = GraphicsUnit.Pixel;
-                                break;
-                            case "sp":
-                                units = GraphicsUnit.World;
-                                break;
-                            case "pt":
-                                units = GraphicsUnit.Point;
-                                break;
-                            default:
-                                units = GraphicsUnit.Display;
-                                break;
-                        }
-                    }
-                    //Not finished yet
+                if (vpWidth <= 0 || vpHeight <= 0) {
+                    throw new Exception("Invalid vector viewport dimensions.");
                 }
-                Bitmap b = new Bitmap((int)viewportWidth, (int)viewportHeight);
+                if (vpWidth > 4096 || vpHeight > 4096) {
+                    throw new Exception("Vector viewport dimensions exceed maximum supported size.");
+                }
+                int targetWidth = size.Width > 0 ? Math.Min(size.Width, 4096) : Math.Max(1, (int)Math.Ceiling(vpWidth));
+                int targetHeight = size.Height > 0 ? Math.Min(size.Height, 4096) : Math.Max(1, (int)Math.Ceiling(vpHeight));
+                b = new Bitmap(targetWidth, targetHeight);
                 using (Graphics g = Graphics.FromImage(b)) {
-                    XmlElement group = (XmlElement)vector.SelectSingleNode("group");
-                    XmlNodeList nl = (group != null) ? group.SelectNodes("path") :
-                                                      vector.SelectNodes("path");
-                    foreach (XmlElement elem in nl) {
-                        string pathdata = elem.GetAttribute("pathData");
-                        GraphicsPath gpath = VectorDrawableRender.Convert2Path(pathdata);
-                        Brush fill = null;
-                        if (elem.HasAttribute("fillColor")) {
-                            string fillcolor = elem.GetAttribute("fillColor");
-                            if (fillcolor.EndsWith(".xml")) {//gradien
-                                fill = parseGradient(fillcolor);
-                            } else {
-                                fill = new SolidBrush(stringToColor(elem.GetAttribute("fillColor")));
-                            }
-                        } else {
-                            fill = new SolidBrush(System.Drawing.Color.Black);
-                        }
-                        g.FillPath(fill, gpath);
-                        //g.DrawPath(new Pen(fill, 2), path);                    
-                    }
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.ScaleTransform(targetWidth / vpWidth, targetHeight / vpHeight);
+                    renderVectorNode(g, vector);
                 }
-                return Utility.ResizeBitmap(b,size);
+                Bitmap result = b;
+                b = null;
+                return result;
             } catch (Exception ex) {
+                if (b != null) {
+                    b.Dispose();
+                }
                 throw new Exception(ex.Message + "\nError happens during parsing vectordrawable: " + node.InnerXml);
             }
         }
         
+        private static GraphicsPath CreateAdaptiveIconMaskPath(string mask, Size size) {
+            GraphicsPath path = new GraphicsPath();
+            float inset = size.Width >= 32 ? 0.5f : 0f;
+            float x = inset;
+            float y = inset;
+            float w = size.Width - 2f * inset;
+            float h = size.Height - 2f * inset;
+            if (w <= 0f || h <= 0f) {
+                x = 0f;
+                y = 0f;
+                w = size.Width;
+                h = size.Height;
+            }
+
+            if (string.Equals(mask, "Circle", StringComparison.OrdinalIgnoreCase)) {
+                path.AddEllipse(x, y, w, h);
+            } else if (string.Equals(mask, "RoundedSquare", StringComparison.OrdinalIgnoreCase)) {
+                float r = Math.Min(w, h) * 0.22f;
+                float d = r * 2f;
+                path.AddArc(x, y, d, d, 180f, 90f);
+                path.AddArc(x + w - d, y, d, d, 270f, 90f);
+                path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+                path.AddArc(x, y + h - d, d, d, 90f, 90f);
+                path.CloseFigure();
+            } else if (string.Equals(mask, "Teardrop", StringComparison.OrdinalIgnoreCase)) {
+                float rBig = Math.Min(w, h) * 0.5f;
+                float dBig = rBig * 2f;
+                float rSmall = Math.Min(w, h) * 0.14f;
+                float dSmall = rSmall * 2f;
+                path.AddArc(x, y, dBig, dBig, 180f, 90f);
+                path.AddArc(x + w - dBig, y, dBig, dBig, 270f, 90f);
+                path.AddArc(x + w - dSmall, y + h - dSmall, dSmall, dSmall, 0f, 90f);
+                path.AddArc(x, y + h - dBig, dBig, dBig, 90f, 90f);
+                path.CloseFigure();
+            } else {
+                // Default: AOSP official Squircle Bezier path (0..100):
+                // M50,0 C10,0 0,10 0,50 0,90 10,100 50,100 90,100 100,90 100,50 100,10 90,0 50,0 Z
+                float sx0 = x;
+                float sx10 = x + w * 0.10f;
+                float sx50 = x + w * 0.50f;
+                float sx90 = x + w * 0.90f;
+                float sx100 = x + w;
+
+                float sy0 = y;
+                float sy10 = y + h * 0.10f;
+                float sy50 = y + h * 0.50f;
+                float sy90 = y + h * 0.90f;
+                float sy100 = y + h;
+
+                path.AddBezier(sx50, sy0, sx10, sy0, sx0, sy10, sx0, sy50);
+                path.AddBezier(sx0, sy50, sx0, sy90, sx10, sy100, sx50, sy100);
+                path.AddBezier(sx50, sy100, sx90, sy100, sx100, sy90, sx100, sy50);
+                path.AddBezier(sx100, sy50, sx100, sy10, sx90, sy0, sx50, sy0);
+                path.CloseFigure();
+            }
+            return path;
+        }
+
         private Bitmap parseAdaptiveIcon(XmlNode node, Size size) {
             /// Get adaptive - icon
             /// 
@@ -1395,77 +1608,277 @@ namespace ApkQuickReader
             <foreground android:drawable="@drawable/ic_launcher_foreground" />
             </adaptive-icon>
             */
+            string mask = (Utility.GetSetting("AdaptiveIconMask", "Squircle") ?? "Squircle").Trim();
+            bool isNone = string.Equals(mask, "None", StringComparison.OrdinalIgnoreCase);
+            bool isSquare = string.Equals(mask, "Square", StringComparison.OrdinalIgnoreCase);
+
+            // Android adaptive icons are 108dp with a centered 72dp (2/3) visible safe viewport.
+            // Render layers at 1.5x target size so the center 2/3 crops cleanly to exact target pixels.
+            Size layerSize = isNone
+                ? size
+                : new Size(Math.Max(1, (int)Math.Round(size.Width * 1.5)), Math.Max(1, (int)Math.Round(size.Height * 1.5)));
+
+            Bitmap layerCanvas = new Bitmap(layerSize.Width, layerSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             try {
-                XmlElement elem = (XmlElement)node.SelectSingleNode("/adaptive-icon/background");
-                Bitmap b = null, f = null;
-                Bitmap bmp = new Bitmap(size.Width, size.Height);
-                Graphics g = Graphics.FromImage(bmp);
-                if (elem.HasAttribute("drawable")) {
-                    b = getImage(elem.GetAttribute("drawable"), size);
-                    if (b != null)
-                        g.DrawImage(b, 0, 0);
-                    else {
-                        Color c = stringToColor(elem.GetAttribute("drawable"));
-                        g.FillRectangle(new SolidBrush(c), 0, 0, bmp.Width, bmp.Height);
+                bool hadAnyLayerAttr = false;
+                bool drewAnyLayer = false;
+                using (Graphics g = Graphics.FromImage(layerCanvas)) {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    Rectangle destRect = new Rectangle(0, 0, layerCanvas.Width, layerCanvas.Height);
+
+                    string[] layerPaths = new string[] { "/adaptive-icon/background", "/adaptive-icon/foreground" };
+                    foreach (string layerPath in layerPaths) {
+                        XmlElement layerElem = (XmlElement)node.SelectSingleNode(layerPath);
+                        if (layerElem == null || !layerElem.HasAttribute("drawable")) {
+                            continue;
+                        }
+                        hadAnyLayerAttr = true;
+                        string drawable = layerElem.GetAttribute("drawable");
+                        Bitmap layerBmp = null;
+                        try {
+                            layerBmp = getImage(drawable, layerSize);
+                        } catch (Exception layerEx) {
+                            Log("Failed to render adaptive-icon layer " + layerPath + " ('" + drawable + "'): " + layerEx.Message);
+                        }
+                        if (layerBmp != null) {
+                            using (layerBmp) {
+                                g.DrawImage(layerBmp, destRect);
+                                drewAnyLayer = true;
+                            }
+                        } else {
+                            Color c;
+                            if (TryParseColor(drawable, out c)) {
+                                using (SolidBrush brush = new SolidBrush(c)) {
+                                    g.FillRectangle(brush, destRect);
+                                    drewAnyLayer = true;
+                                }
+                            } else {
+                                Log("Skipping unresolvable adaptive-icon layer " + layerPath + " drawable: " + drawable);
+                            }
+                        }
                     }
                 }
-                elem = (XmlElement)node.SelectSingleNode("/adaptive-icon/foreground");
-                if (elem.HasAttribute("drawable")) {
-                    f = getImage(elem.GetAttribute("drawable"), size);
-                    if (f != null)
-                        g.DrawImage(f, 0, 0);
-                    else {
-                        Color c = stringToColor(elem.GetAttribute("drawable"));
-                        g.FillRectangle(new SolidBrush(c), 0, 0, bmp.Width, bmp.Height);
-                    }
+                if (hadAnyLayerAttr && !drewAnyLayer) {
+                    layerCanvas.Dispose();
+                    return null;
                 }
-                return bmp;
+                if (isNone) {
+                    return layerCanvas;
+                }
+
+                // Crop centered 72/108 (size.Width x size.Height) safe-zone viewport
+                int offsetX = (layerSize.Width - size.Width) / 2;
+                int offsetY = (layerSize.Height - size.Height) / 2;
+                Bitmap cropped = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try {
+                    using (Graphics cg = Graphics.FromImage(cropped)) {
+                        cg.CompositingMode = CompositingMode.SourceCopy;
+                        cg.DrawImage(layerCanvas,
+                            new Rectangle(0, 0, size.Width, size.Height),
+                            new Rectangle(offsetX, offsetY, size.Width, size.Height),
+                            GraphicsUnit.Pixel);
+                    }
+                } catch {
+                    cropped.Dispose();
+                    throw;
+                } finally {
+                    layerCanvas.Dispose();
+                    layerCanvas = null;
+                }
+
+                if (isSquare) {
+                    return cropped;
+                }
+
+                // Apply anti-aliased curved mask using TextureBrush + FillPath
+                Bitmap output = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try {
+                    using (cropped)
+                    using (GraphicsPath maskPath = CreateAdaptiveIconMaskPath(mask, size))
+                    using (TextureBrush brush = new TextureBrush(cropped))
+                    using (Graphics og = Graphics.FromImage(output)) {
+                        og.SmoothingMode = SmoothingMode.AntiAlias;
+                        og.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        og.CompositingQuality = CompositingQuality.HighQuality;
+                        og.Clear(Color.Transparent);
+                        og.FillPath(brush, maskPath);
+                    }
+                    return output;
+                } catch {
+                    output.Dispose();
+                    throw;
+                }
             } catch (Exception ex) {
+                if (layerCanvas != null) {
+                    layerCanvas.Dispose();
+                }
                 throw new Exception(ex.Message + "\nError happening during parse AdaptiveIcon.");
             }
         }
 
-        private Brush parseGradient(XmlNode node) {
+        private static ColorBlend buildColorBlend(List<Color> colors, List<float> offsets) {
+            List<KeyValuePair<float, Color>> stops = new List<KeyValuePair<float, Color>>(colors.Count);
+            for (int i = 0; i < colors.Count; i++) {
+                float pos = (i < offsets.Count) ? offsets[i] : (colors.Count > 1 ? (float)i / (colors.Count - 1) : 0f);
+                if (pos < 0f) pos = 0f;
+                if (pos > 1f) pos = 1f;
+                stops.Add(new KeyValuePair<float, Color>(pos, colors[i]));
+            }
+            stops.Sort((a, b) => a.Key.CompareTo(b.Key));
+            if (stops[0].Key > 0f) {
+                stops.Insert(0, new KeyValuePair<float, Color>(0f, stops[0].Value));
+            }
+            if (stops[stops.Count - 1].Key < 1f) {
+                stops.Add(new KeyValuePair<float, Color>(1f, stops[stops.Count - 1].Value));
+            }
+            ColorBlend blend = new ColorBlend(stops.Count);
+            for (int i = 0; i < stops.Count; i++) {
+                blend.Positions[i] = stops[i].Key;
+                blend.Colors[i] = stops[i].Value;
+            }
+            return blend;
+        }
+
+        private Brush parseGradient(XmlNode node, float alpha = 1f) {
             try {
-                XmlElement gradient = (XmlElement)node.FirstChild;
-                gradientType type = (gradientType)int.Parse(gradient.GetAttribute("type"));
-                if (type == gradientType.linear) {
-                    Color startC = stringToColor(gradient.GetAttribute("startColor"));
-                    Color endC = stringToColor(gradient.GetAttribute("endColor"));
-                    float startX = float.Parse(gradient.GetAttribute("startX"));
-                    float startY = float.Parse(gradient.GetAttribute("startY"));
-                    float endX = float.Parse(gradient.GetAttribute("endX"));
-                    float endY = float.Parse(gradient.GetAttribute("endY"));
-                    return new LinearGradientBrush(new PointF(startX, startY), new PointF(endX, endY), startC, endC);
-                } else if (type == gradientType.radial) {
-                    XmlNodeList points = node.SelectNodes("/gradient/item");
-                    int cx = int.Parse(gradient.GetAttribute("centerX"));
-                    int cy = int.Parse(gradient.GetAttribute("centerY"));
-                    float radius = float.Parse(gradient.GetAttribute("gradientRadius"));
-                    List<Color> colors = new List<Color>(points.Count);
-                    List<float> offsets = new List<float>(points.Count);
+                XmlElement gradient = (node.NodeType == XmlNodeType.Document)
+                    ? ((XmlDocument)node).DocumentElement
+                    : (node as XmlElement);
+                if (gradient == null) {
+                    throw new Exception("Missing <gradient> element.");
+                }
+                gradientType type = gradientType.linear;
+                if (gradient.HasAttribute("type")) {
+                    int typeVal;
+                    if (int.TryParse(gradient.GetAttribute("type"), NumberStyles.Integer, CultureInfo.InvariantCulture, out typeVal)) {
+                        type = (gradientType)typeVal;
+                    } else {
+                        type = gradientType.unsupported;
+                    }
+                }
+
+                XmlNodeList points = gradient.SelectNodes("item");
+                List<Color> colors = new List<Color>(points != null ? points.Count : 0);
+                List<float> offsets = new List<float>(points != null ? points.Count : 0);
+                if (points != null) {
                     foreach (XmlElement p in points) {
-                        string fillcolor = p.GetAttribute("color");
-                        colors.Add(stringToColor(p.GetAttribute("color")));
-                        offsets.Add(float.Parse(p.GetAttribute("offset")));
+                        colors.Add(applyAlpha(stringToColor(p.GetAttribute("color")), alpha));
+                        float offsetVal = 0;
+                        float.TryParse(p.GetAttribute("offset"), NumberStyles.Float, CultureInfo.InvariantCulture, out offsetVal);
+                        offsets.Add(offsetVal);
+                    }
+                }
+
+                if (type == gradientType.linear) {
+                    Color startC, endC;
+                    bool hasCenter = false;
+                    Color centerC = Color.Transparent;
+                    if (colors.Count >= 2) {
+                        startC = colors[0];
+                        endC = colors[colors.Count - 1];
+                    } else if (colors.Count == 1) {
+                        return new SolidBrush(colors[0]);
+                    } else {
+                        startC = applyAlpha(stringToColor(gradient.GetAttribute("startColor")), alpha);
+                        endC = applyAlpha(stringToColor(gradient.GetAttribute("endColor")), alpha);
+                        if (gradient.HasAttribute("centerColor")) {
+                            hasCenter = true;
+                            centerC = applyAlpha(stringToColor(gradient.GetAttribute("centerColor")), alpha);
+                        }
+                    }
+
+                    float startX = 0, startY = 0, endX = 0, endY = 0;
+                    float.TryParse(gradient.GetAttribute("startX"), NumberStyles.Float, CultureInfo.InvariantCulture, out startX);
+                    float.TryParse(gradient.GetAttribute("startY"), NumberStyles.Float, CultureInfo.InvariantCulture, out startY);
+                    float.TryParse(gradient.GetAttribute("endX"), NumberStyles.Float, CultureInfo.InvariantCulture, out endX);
+                    float.TryParse(gradient.GetAttribute("endY"), NumberStyles.Float, CultureInfo.InvariantCulture, out endY);
+                    if (startX == endX && startY == endY) {
+                        return new SolidBrush(startC);
+                    }
+                    // Emulate Android's default tileMode="clamp" on GDI+ LinearGradientBrush
+                    // (GDI+ LinearGradientBrush only supports Tile/TileFlip wrap modes, not Clamp).
+                    List<Color> linearColors;
+                    List<float> linearOffsets;
+                    if (colors.Count >= 2) {
+                        linearColors = colors;
+                        linearOffsets = offsets;
+                    } else if (hasCenter) {
+                        linearColors = new List<Color> { startC, centerC, endC };
+                        linearOffsets = new List<float> { 0f, 0.5f, 1f };
+                    } else {
+                        linearColors = new List<Color> { startC, endC };
+                        linearOffsets = new List<float> { 0f, 1f };
+                    }
+                    ColorBlend innerBlend = buildColorBlend(linearColors, linearOffsets);
+                    const float clampPad = 10f;
+                    float dx = endX - startX;
+                    float dy = endY - startY;
+                    PointF extStart = new PointF(startX - dx * clampPad, startY - dy * clampPad);
+                    PointF extEnd = new PointF(endX + dx * clampPad, endY + dy * clampPad);
+                    float span = 1f + 2f * clampPad;
+                    ColorBlend clampedBlend = new ColorBlend(innerBlend.Colors.Length + 2);
+                    clampedBlend.Positions[0] = 0f;
+                    clampedBlend.Colors[0] = innerBlend.Colors[0];
+                    for (int i = 0; i < innerBlend.Colors.Length; i++) {
+                        clampedBlend.Positions[i + 1] = (clampPad + innerBlend.Positions[i]) / span;
+                        clampedBlend.Colors[i + 1] = innerBlend.Colors[i];
+                    }
+                    clampedBlend.Positions[clampedBlend.Positions.Length - 1] = 1f;
+                    clampedBlend.Colors[clampedBlend.Colors.Length - 1] = innerBlend.Colors[innerBlend.Colors.Length - 1];
+
+                    LinearGradientBrush lgb = new LinearGradientBrush(extStart, extEnd, innerBlend.Colors[0], innerBlend.Colors[innerBlend.Colors.Length - 1]);
+                    lgb.InterpolationColors = clampedBlend;
+                    return lgb;
+                } else if (type == gradientType.radial) {
+                    float cx = 0, cy = 0, radius = 0;
+                    float.TryParse(gradient.GetAttribute("centerX"), NumberStyles.Float, CultureInfo.InvariantCulture, out cx);
+                    float.TryParse(gradient.GetAttribute("centerY"), NumberStyles.Float, CultureInfo.InvariantCulture, out cy);
+                    float.TryParse(gradient.GetAttribute("gradientRadius"), NumberStyles.Float, CultureInfo.InvariantCulture, out radius);
+                    if (colors.Count == 0) {
+                        if (gradient.HasAttribute("startColor")) {
+                            return new SolidBrush(applyAlpha(stringToColor(gradient.GetAttribute("startColor")), alpha));
+                        }
+                        if (gradient.HasAttribute("endColor")) {
+                            return new SolidBrush(applyAlpha(stringToColor(gradient.GetAttribute("endColor")), alpha));
+                        }
+                        return new SolidBrush(Color.Transparent);
+                    }
+                    if (colors.Count >= 2 && radius > 0f) {
+                        using (GraphicsPath radialPath = new GraphicsPath()) {
+                            radialPath.AddEllipse(cx - radius, cy - radius, radius * 2f, radius * 2f);
+                            PathGradientBrush pgb = new PathGradientBrush(radialPath);
+                            pgb.CenterPoint = new PointF(cx, cy);
+                            // Android radial offsets run 0=center -> 1=edge; GDI+ PathGradientBrush runs 0=edge -> 1=center
+                            List<Color> revColors = new List<Color>(colors.Count);
+                            List<float> revOffsets = new List<float>(colors.Count);
+                            for (int i = colors.Count - 1; i >= 0; i--) {
+                                revColors.Add(colors[i]);
+                                float pos = (i < offsets.Count) ? offsets[i] : (float)i / (colors.Count - 1);
+                                revOffsets.Add(1f - pos);
+                            }
+                            pgb.InterpolationColors = buildColorBlend(revColors, revOffsets);
+                            return pgb;
+                        }
                     }
                     return new SolidBrush(colors[colors.Count - 1]);
-                    //fill = new Media.RadialGradientBrush();
                 } else if (type == gradientType.sweep) {
                     return null;
                 } else {
-                    throw new Exception("Unknow gradien type when parsing gradient xml");
+                    throw new Exception("Unknown gradient type when parsing gradient xml");
                 }
             } catch (Exception ex) {
                 throw new Exception(ex.Message + "\nError happend during parse Gradient " + node.InnerXml);
             }
         }
 
-        private Brush parseGradient(string xml) {
+        private Brush parseGradient(string xml, float alpha = 1f) {
             try {
                 XmlDocument doc = ExtractCompressedXml(xml);
-                if (doc.FirstChild.Name == "gradient") {
-                    return parseGradient(doc);
+                if (doc != null && doc.DocumentElement != null && doc.DocumentElement.Name == "gradient") {
+                    return parseGradient(doc, alpha);
                 } else {
                     throw new Exception("Doesn't find a gradient XML");
                 }
@@ -1475,62 +1888,183 @@ namespace ApkQuickReader
         }
 
         private Bitmap parseShape(XmlNode shapeNode, Size size) {
+            Bitmap b = null;
             try {
-                Bitmap b;
-                XmlElement eShape;
-                if (shapeNode.NodeType == XmlNodeType.Document)
-                    eShape = ((XmlDocument)shapeNode).DocumentElement;
-                else
-                    eShape = (XmlElement)shapeNode;
-                shapeType type = (shapeType)int.Parse(eShape.GetAttribute("shape"));
-                XmlElement eSize = (XmlElement)shapeNode.SelectSingleNode("size");
-                if (eSize != null)
-                    b = new Bitmap(int.Parse(eSize.GetAttribute("width")), int.Parse(eSize.GetAttribute("height")));
-                else {
-                    b = new Bitmap(size.Width, size.Height);
+                XmlElement eShape = (shapeNode.NodeType == XmlNodeType.Document)
+                    ? ((XmlDocument)shapeNode).DocumentElement
+                    : (shapeNode as XmlElement);
+                if (eShape == null) {
+                    throw new Exception("Missing <shape> element.");
                 }
-                Graphics g = Graphics.FromImage(b);
-                GraphicsPath p = new GraphicsPath();
-                Brush brush;
-                XmlElement ebrush = (XmlElement)eShape.SelectSingleNode("solid");
-                if (ebrush != null) {
-                    brush = new SolidBrush(stringToColor(ebrush.GetAttribute("color")));
-                } else {
-                    if ((ebrush = (XmlElement)eShape.SelectSingleNode("gradient")) != null) {
-                        brush = parseGradient(ebrush);
-                    } else
-                        brush = new SolidBrush(Color.Black);
-                }
-                if (type == shapeType.rectangle) {
-                    XmlElement corners = (XmlElement)eShape.SelectSingleNode("corners");
-                    if (corners != null) {
-                        //ToDo, support round corner
+                shapeType type = shapeType.rectangle;
+                if (eShape.HasAttribute("shape")) {
+                    int shapeVal;
+                    if (int.TryParse(eShape.GetAttribute("shape"), NumberStyles.Integer, CultureInfo.InvariantCulture, out shapeVal)) {
+                        type = (shapeType)shapeVal;
+                    } else {
+                        type = shapeType.unsupported;
                     }
-                    p.AddRectangle(new RectangleF(0, 0, b.Width, b.Height));
-                } else if (type == shapeType.oval) {
-                    p.AddEllipse(0, 0, b.Width, b.Height);
-                } else if (type == shapeType.line) {
-                    // todo: support line
-
-                } else if (type == shapeType.ring) {
-                    // todo: support ring
-                } else {
-                    throw new Exception("Unsupported shape type: " + (int)type);
                 }
-                g.FillPath(brush, p);
-                return Utility.ResizeBitmap(b, size);
+                int bmpWidth = size.Width > 0 ? Math.Min(size.Width, 4096) : 64;
+                int bmpHeight = size.Height > 0 ? Math.Min(size.Height, 4096) : 64;
+                b = new Bitmap(bmpWidth, bmpHeight);
+                using (Graphics g = Graphics.FromImage(b))
+                using (GraphicsPath p = new GraphicsPath()) {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    Brush brush = null;
+                    try {
+                        XmlElement ebrush = (XmlElement)eShape.SelectSingleNode("solid");
+                        if (ebrush != null) {
+                            brush = new SolidBrush(stringToColor(ebrush.GetAttribute("color")));
+                        } else if ((ebrush = (XmlElement)eShape.SelectSingleNode("gradient")) != null) {
+                            brush = parseGradient(ebrush);
+                        } else {
+                            brush = new SolidBrush(Color.Black);
+                        }
+                        if (type == shapeType.rectangle) {
+                            XmlElement corners = (XmlElement)eShape.SelectSingleNode("corners");
+                            if (corners != null) {
+                                //ToDo, support round corner
+                            }
+                            p.AddRectangle(new RectangleF(0, 0, b.Width, b.Height));
+                        } else if (type == shapeType.oval) {
+                            p.AddEllipse(0, 0, b.Width, b.Height);
+                        } else if (type == shapeType.line) {
+                            // todo: support line
+                        } else if (type == shapeType.ring) {
+                            // todo: support ring
+                        } else {
+                            throw new Exception("Unsupported shape type: " + (int)type);
+                        }
+                        if (brush != null) {
+                            g.FillPath(brush, p);
+                        }
+                    } finally {
+                        if (brush != null) {
+                            brush.Dispose();
+                        }
+                    }
+                }
+                Bitmap result = b;
+                b = null;
+                return result;
             } catch (Exception ex) {
+                if (b != null) {
+                    b.Dispose();
+                }
                 throw new Exception(ex.Message + "\nError happending during parsing shape:" + shapeNode.InnerXml);
             }
         }
 
-        private Color stringToColor(string color) {
-            color = color.Trim();
-            if (color.StartsWith("#")) {
-                return Color.FromArgb((int)uint.Parse(color.Substring(1), NumberStyles.HexNumber));
-            } else {
-                return Color.FromArgb((int)uint.Parse(color));
+        private static readonly Dictionary<uint, string> AndroidFrameworkColors = new Dictionary<uint, string> {
+            { 0x01060000u, "#FFAAAAAA" }, // darker_gray
+            { 0x01060001u, "#FF000000" }, // primary_text_light
+            { 0x01060003u, "#FFFFFFFF" }, // primary_text_dark
+            { 0x01060005u, "#FF757575" }, // secondary_text_light
+            { 0x01060006u, "#FFBDBDBD" }, // secondary_text_dark
+            { 0x0106000Bu, "#FFFFFFFF" }, // white
+            { 0x0106000Cu, "#FF000000" }, // black
+            { 0x0106000Du, "#00000000" }, // transparent
+            { 0x0106000Eu, "#FF000000" }, // background_dark
+            { 0x0106000Fu, "#FFFFFFFF" }, // background_light
+            { 0x01060012u, "#FF33B5E5" }, // holo_blue_light
+            { 0x01060013u, "#FF0099CC" }, // holo_blue_dark
+            { 0x01060014u, "#FF99CC00" }, // holo_green_light
+            { 0x01060015u, "#FF669900" }, // holo_green_dark
+            { 0x01060016u, "#FFFF4444" }, // holo_red_light
+            { 0x01060017u, "#FFCC0000" }, // holo_red_dark
+            { 0x01060018u, "#FFFFBB33" }, // holo_orange_light
+            { 0x01060019u, "#FFFF8800" }, // holo_orange_dark
+            { 0x0106001Au, "#FFAA66CC" }, // holo_purple
+            { 0x0106001Bu, "#FF00DDFF" }  // holo_blue_bright
+        };
+
+        private static bool TryResolveAndroidFrameworkColor(uint resId, out string hexColor) {
+            return AndroidFrameworkColors.TryGetValue(resId, out hexColor);
+        }
+
+        private static bool TryParseColor(string color, out Color result) {
+            result = Color.Transparent;
+            if (string.IsNullOrWhiteSpace(color)) {
+                return false;
             }
+            color = color.Trim();
+            if (color.StartsWith("#", StringComparison.Ordinal)) {
+                string hex = color.Substring(1);
+                uint val;
+                if (!uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out val)) {
+                    return false;
+                }
+                if (hex.Length == 3) { // #RGB
+                    int r = (int)((val >> 8) & 0xF) * 17;
+                    int g = (int)((val >> 4) & 0xF) * 17;
+                    int b = (int)(val & 0xF) * 17;
+                    result = Color.FromArgb(0xFF, r, g, b);
+                    return true;
+                } else if (hex.Length == 4) { // #ARGB
+                    int a = (int)((val >> 12) & 0xF) * 17;
+                    int r = (int)((val >> 8) & 0xF) * 17;
+                    int g = (int)((val >> 4) & 0xF) * 17;
+                    int b = (int)(val & 0xF) * 17;
+                    result = Color.FromArgb(a, r, g, b);
+                    return true;
+                } else if (hex.Length == 6) { // #RRGGBB -> force opaque alpha
+                    result = Color.FromArgb((int)(0xFF000000u | val));
+                    return true;
+                } else if (hex.Length == 8) { // #AARRGGBB
+                    result = Color.FromArgb((int)val);
+                    return true;
+                } else {
+                    return false;
+                }
+            } else {
+                uint val;
+                if (!uint.TryParse(color, NumberStyles.Integer, CultureInfo.InvariantCulture, out val)) {
+                    return false;
+                }
+                result = Color.FromArgb((int)val);
+                return true;
+            }
+        }
+
+        private Color stringToColor(string color) {
+            if (string.IsNullOrWhiteSpace(color)) {
+                return Color.Transparent;
+            }
+            Color parsed;
+            if (TryParseColor(color, out parsed)) {
+                return parsed;
+            }
+            throw new FormatException("Invalid color: " + color);
+        }
+
+        private static string SanitizeXmlName(string name, string fallbackPrefix) {
+            if (string.IsNullOrEmpty(name)) {
+                return fallbackPrefix + "_empty";
+            }
+            if (name.StartsWith("(0x", StringComparison.Ordinal) && name.EndsWith(")", StringComparison.Ordinal)) {
+                name = fallbackPrefix + "_" + name.Substring(1, name.Length - 2);
+            }
+            StringBuilder sb = new StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++) {
+                char c = name[i];
+                if (i == 0) {
+                    if (XmlConvert.IsStartNCNameChar(c)) {
+                        sb.Append(c);
+                    } else {
+                        sb.Append(fallbackPrefix);
+                        sb.Append('_');
+                        if (XmlConvert.IsNCNameChar(c)) {
+                            sb.Append(c);
+                        }
+                    }
+                } else {
+                    sb.Append(XmlConvert.IsNCNameChar(c) ? c : '_');
+                }
+            }
+            return sb.Length > 0 ? sb.ToString() : fallbackPrefix + "_empty";
         }
 
         /// <summary>
@@ -1552,57 +2086,78 @@ namespace ApkQuickReader
         /// <param name="sub"></param>
         /// <returns></returns>
         private string QuickSearchCompressedXml(byte[] xml, string xpath, string attribute) {
+            if (xml == null || xml.Length < 8) {
+                return "";
+            }
             using (MemoryStream ms = new MemoryStream(xml))
             using (BinaryReader br = new BinaryReader(ms)) {
                 Log("Search xml for " + xpath + " " + attribute);
                 string[] pathl = xpath.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-                ms.Seek(8, SeekOrigin.Begin); // skip header, no doubt it's an xml chunk
-                ApkResource result = new ApkResource(0);
+                br.ReadUInt16(); // root chunk type
+                int rootHeaderSize = br.ReadUInt16();
+                int rootChunkSize = br.ReadInt32();
+                if (rootHeaderSize < 8 || rootHeaderSize > ms.Length) {
+                    return "";
+                }
+                long endPos = (rootChunkSize >= rootHeaderSize && rootChunkSize <= ms.Length) ? rootChunkSize : ms.Length;
+                ms.Seek(rootHeaderSize, SeekOrigin.Begin);
+
                 int tagDepth = 0;
                 int matchDepth = 0;
 
                 // XML_START_ELEMENT CHUNK
-                while (ms.Position < ms.Length) {
+                while (ms.Position + 8 <= endPos) {
                     long chunkPos = ms.Position;
-                    RES_TYPE chunkType = (RES_TYPE)br.ReadInt16();
-                    short headerSize = br.ReadInt16();
+                    RES_TYPE chunkType = (RES_TYPE)br.ReadUInt16();
+                    int headerSize = br.ReadUInt16();
                     int chunkSize = br.ReadInt32();
+                    if (headerSize < 8 || chunkSize < headerSize || chunkPos + chunkSize > endPos) {
+                        break;
+                    }
+                    long nextChunkPos = chunkPos + chunkSize;
+
                     if (chunkType == RES_TYPE.RES_XML_START_ELEMENT_TYPE) {
                         tagDepth++;
 
-                        ms.Seek(8 + 4, SeekOrigin.Current); // skip line number & comment / namespace
-                        string tag_s = QuickSearchCompressedXmlStringPoolAndResMap(xml, br.ReadUInt32());
-                        if (tagDepth <= pathl.Length && tag_s.ToUpper() == pathl[tagDepth - 1].ToUpper()) {
-                            matchDepth++;
+                        if (chunkPos + headerSize + 14 <= nextChunkPos) {
+                            ms.Seek(chunkPos + headerSize + 4, SeekOrigin.Begin); // skip header & namespace
+                            string tag_s = QuickSearchCompressedXmlStringPoolAndResMap(xml, br.ReadUInt32());
+                            if (tagDepth <= pathl.Length && string.Equals(tag_s, pathl[tagDepth - 1], StringComparison.OrdinalIgnoreCase)) {
+                                matchDepth++;
 
-                            if (matchDepth == pathl.Length) { // match, read attributes
-                                int attributeStart = br.ReadInt16();
-                                int attributeSize = br.ReadInt16();
-                                int attributeCount = br.ReadInt16();
-                                for (int i = 0; i < attributeCount; i++) {
-                                    int offset = headerSize + attributeStart + attributeSize * i + 4;
-                                    if (offset >= chunkSize) { // Error: comes to out of chunk
-                                        throw new Exception("Out of Chunk when processing tag " + tag_s);
-                                    }
-                                    ms.Seek(chunkPos + offset, SeekOrigin.Begin); // ignore the ns                            
-                                    uint ind = br.ReadUInt32();
-                                    string name = QuickSearchCompressedXmlStringPoolAndResMap(xml, ind);
-                                    if (name.ToUpper() == attribute.ToUpper()) {
-                                        ms.Seek(4 + 2 + 1, SeekOrigin.Current); // skip rawValue/size/0/
-                                        DATA_TYPE dataType = (DATA_TYPE)br.ReadByte();
-                                        uint data = br.ReadUInt32();
-                                        return convertData(xml, dataType, data);
+                                if (matchDepth == pathl.Length) { // match, read attributes
+                                    int attributeStart = br.ReadUInt16();
+                                    int attributeSize = br.ReadUInt16();
+                                    int attributeCount = br.ReadUInt16();
+                                    if (attributeSize >= 20) {
+                                        for (int i = 0; i < attributeCount; i++) {
+                                            long attrOffset = (long)headerSize + attributeStart + (long)attributeSize * i;
+                                            if (attrOffset < 0 || attrOffset + 20 > chunkSize) {
+                                                break;
+                                            }
+                                            ms.Seek(chunkPos + attrOffset + 4, SeekOrigin.Begin); // ignore the ns
+                                            uint ind = br.ReadUInt32();
+                                            string name = QuickSearchCompressedXmlStringPoolAndResMap(xml, ind);
+                                            if (string.Equals(name, attribute, StringComparison.OrdinalIgnoreCase)) {
+                                                ms.Seek(4 + 2 + 1, SeekOrigin.Current); // skip rawValue/size/0/
+                                                DATA_TYPE dataType = (DATA_TYPE)br.ReadByte();
+                                                uint data = br.ReadUInt32();
+                                                return convertData(xml, dataType, data);
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     } else if (chunkType == RES_TYPE.RES_XML_END_ELEMENT_TYPE) {
-                        if (matchDepth == tagDepth) {
+                        if (matchDepth == tagDepth && matchDepth > 0) {
                             matchDepth--;
                         }
-                        tagDepth--;
+                        if (tagDepth > 0) {
+                            tagDepth--;
+                        }
                     }
-                    ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin);
+                    ms.Seek(nextChunkPos, SeekOrigin.Begin);
                 }
                 return "";
             }
@@ -1610,8 +2165,11 @@ namespace ApkQuickReader
 
         public XmlDocument ExtractCompressedXml(string path) {
             try {
-                ZipEntry en = zip.GetEntry(path);
-                byte[] bytes = new BinaryReader(zip.GetInputStream(en)).ReadBytes((int)en.Size);
+                ZipArchiveEntry en = FindZipEntry(zip, path);
+                if (en == null) {
+                    throw new EntryPointNotFoundException("Cannot find " + path);
+                }
+                byte[] bytes = ReadZipEntryBytes(en, MaxManifestBytes);
                 return ExtractCompressedXml(bytes);
             } catch (Exception ex) {
                 throw new Exception(ex.Message + "\nError happens during dump " + path);
@@ -1619,12 +2177,19 @@ namespace ApkQuickReader
         }
 
         private XmlDocument ExtractCompressedXml(byte[] bytes) {
+            if (bytes == null || bytes.Length < 8) {
+                throw new InvalidDataException("Invalid compressed XML data.");
+            }
             using (MemoryStream ms = new MemoryStream(bytes))
             using (BinaryReader br = new BinaryReader(ms)) {
                 long chunkPos = ms.Position;
-                RES_TYPE chunkType = (RES_TYPE)br.ReadInt16();
-                short headerSize = br.ReadInt16();
+                RES_TYPE chunkType = (RES_TYPE)br.ReadUInt16();
+                int headerSize = br.ReadUInt16();
                 int chunkSize = br.ReadInt32();
+                if (headerSize < 8 || chunkSize < headerSize || chunkPos + chunkSize > ms.Length) {
+                    throw new InvalidDataException("Invalid compressed XML root chunk header.");
+                }
+                long endPos = chunkPos + chunkSize;
                 ms.Seek(chunkPos + headerSize, SeekOrigin.Begin);
 
                 XmlDocument doc = new XmlDocument();
@@ -1633,45 +2198,70 @@ namespace ApkQuickReader
 
                 try {
                     // XML_START_ELEMENT CHUNK
-                    while (ms.Position < ms.Length) {
+                    while (ms.Position + 8 <= endPos) {
                         chunkPos = ms.Position;
-                        chunkType = (RES_TYPE)br.ReadInt16();
-                        headerSize = br.ReadInt16();
+                        chunkType = (RES_TYPE)br.ReadUInt16();
+                        headerSize = br.ReadUInt16();
                         chunkSize = br.ReadInt32();
+                        if (headerSize < 8 || chunkSize < headerSize || chunkPos + chunkSize > endPos) {
+                            break;
+                        }
+                        long nextChunkPos = chunkPos + chunkSize;
                         ms.Seek(chunkPos + headerSize, SeekOrigin.Begin);
-                        if (chunkType == RES_TYPE.RES_XML_START_NAMESPACE_TYPE) {                            
-                            string prefix = QuickSearchStringPool(bytes, br.ReadUInt32());
-                            string uri = QuickSearchStringPool(bytes, br.ReadUInt32());
-                            nm.AddNamespace(prefix, uri);
-                        } else if (chunkType == RES_TYPE.RES_XML_CDATA_TYPE) {
-                            string cdatastr = QuickSearchStringPool(bytes, br.ReadUInt16());
-                            XmlCDataSection cdata = doc.CreateCDataSection(cdatastr);
-                            currentNode.AppendChild(cdata);
-                        } else if (chunkType == RES_TYPE.RES_XML_START_ELEMENT_TYPE) {
-                            string ns = QuickSearchCompressedXmlStringPoolAndResMap(bytes, br.ReadUInt32());
-                            string tag_s = QuickSearchCompressedXmlStringPoolAndResMap(bytes, br.ReadUInt32());
-                            XmlElement currentElem = doc.CreateElement(tag_s, ns);
-                            currentNode.AppendChild(currentElem);
-                            currentNode = currentElem;
 
-                            int attributeStart = br.ReadInt16();
-                            int attributeSize = br.ReadInt16();
-                            int attributeCount = br.ReadInt16();
-                            for (int i = 0; i < attributeCount; i++) {
-                                int offset = headerSize + attributeStart + attributeSize * i + 4;
-                                ms.Seek(chunkPos + offset, SeekOrigin.Begin);
-                                uint ind = br.ReadUInt32();
-                                string name = QuickSearchCompressedXmlStringPoolAndResMap(bytes, ind);
-                                ms.Seek(4 + 2 + 1, SeekOrigin.Current); // skip rawValue/size/0/
-                                DATA_TYPE dataType = (DATA_TYPE)br.ReadByte();
-                                uint data = br.ReadUInt32();
-                                string val = convertData(bytes, dataType, data);
-                                currentElem.SetAttribute(name, val);
+                        if (chunkType == RES_TYPE.RES_XML_START_NAMESPACE_TYPE) {
+                            if (ms.Position + 8 <= nextChunkPos) {
+                                string prefix = QuickSearchStringPool(bytes, br.ReadUInt32());
+                                string uri = QuickSearchStringPool(bytes, br.ReadUInt32());
+                                if (!string.IsNullOrEmpty(prefix)) {
+                                    nm.AddNamespace(prefix, uri);
+                                }
+                            }
+                        } else if (chunkType == RES_TYPE.RES_XML_CDATA_TYPE) {
+                            if (ms.Position + 4 <= nextChunkPos) {
+                                string cdatastr = QuickSearchStringPool(bytes, br.ReadUInt32());
+                                if (currentNode != null && currentNode != doc) {
+                                    XmlCDataSection cdata = doc.CreateCDataSection(cdatastr);
+                                    currentNode.AppendChild(cdata);
+                                }
+                            }
+                        } else if (chunkType == RES_TYPE.RES_XML_START_ELEMENT_TYPE) {
+                            if (ms.Position + 14 <= nextChunkPos) {
+                                string ns = QuickSearchCompressedXmlStringPoolAndResMap(bytes, br.ReadUInt32());
+                                string tag_s = SanitizeXmlName(QuickSearchCompressedXmlStringPoolAndResMap(bytes, br.ReadUInt32()), "elem");
+                                XmlElement currentElem = doc.CreateElement(tag_s, ns);
+                                if (currentNode == null) {
+                                    currentNode = doc;
+                                }
+                                currentNode.AppendChild(currentElem);
+                                currentNode = currentElem;
+
+                                int attributeStart = br.ReadUInt16();
+                                int attributeSize = br.ReadUInt16();
+                                int attributeCount = br.ReadUInt16();
+                                if (attributeSize >= 20) {
+                                    for (int i = 0; i < attributeCount; i++) {
+                                        long attrOffset = (long)headerSize + attributeStart + (long)attributeSize * i;
+                                        if (attrOffset < 0 || attrOffset + 20 > chunkSize) {
+                                            break;
+                                        }
+                                        ms.Seek(chunkPos + attrOffset + 4, SeekOrigin.Begin);
+                                        uint ind = br.ReadUInt32();
+                                        string name = SanitizeXmlName(QuickSearchCompressedXmlStringPoolAndResMap(bytes, ind), "attr");
+                                        ms.Seek(4 + 2 + 1, SeekOrigin.Current); // skip rawValue/size/0/
+                                        DATA_TYPE dataType = (DATA_TYPE)br.ReadByte();
+                                        uint data = br.ReadUInt32();
+                                        string val = convertData(bytes, dataType, data);
+                                        currentElem.SetAttribute(name, val);
+                                    }
+                                }
                             }
                         } else if (chunkType == RES_TYPE.RES_XML_END_ELEMENT_TYPE) {
-                            currentNode = currentNode.ParentNode;
+                            if (currentNode != null && currentNode.ParentNode != null) {
+                                currentNode = currentNode.ParentNode;
+                            }
                         }
-                        ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin);
+                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
                     }
                     return doc;
                 } catch (Exception ex) {
@@ -1687,17 +2277,26 @@ namespace ApkQuickReader
                     return QuickSearchStringPool(bytes, data);
                 case DATA_TYPE.TYPE_REFERENCE:
                     try {
+                        if ((data & 0xFF000000u) == 0x01000000u) {
+                            string fwColor;
+                            if (TryResolveAndroidFrameworkColor(data, out fwColor)) {
+                                return fwColor;
+                            }
+                        }
                         ApkResource r = QuickSearchResource((UInt32)data);
+                        if (r.Count == 0) {
+                            return "(0x" + data.ToString("X8") + ")";
+                        }
                         int ind = 0;
                         if (r.Count > 1)
                             ind = applyFilter(r);
                         return r.values[ind].ToString();
                     } catch (Exception ex) {
                         Log("Error happen when finding resource with ID:0x" + data.ToString("X8") + ex.Message);
-                        return "(0x" + data.ToString("X8")+")";
+                        return "(0x" + data.ToString("X8") + ")";
                     }
                 case DATA_TYPE.TYPE_INT_BOOLEAN:
-                    return (data == 0) ? ConstTrue : ConstFalse;
+                    return (data != 0) ? ConstTrue : ConstFalse;
                 case DATA_TYPE.TYPE_DIMENSION:
                     COMPLEX_TYPE t = (COMPLEX_TYPE)(data & 0xff);
                     string unit = (t == COMPLEX_TYPE.COMPLEX_UNIT_DIP) ? "dp" :
@@ -1706,18 +2305,18 @@ namespace ApkQuickReader
                                   (t == COMPLEX_TYPE.COMPLEX_UNIT_PX) ? "px" :
                                   (t == COMPLEX_TYPE.COMPLEX_UNIT_SP) ? "sp" :
                                   (t == COMPLEX_TYPE.COMPLEX_UNIT_PT) ? "pt" : "";
-                    return (data >> 8).ToString() + unit;
+                    return (data >> 8).ToString(CultureInfo.InvariantCulture) + unit;
                 case DATA_TYPE.TYPE_FLOAT:
                     float f = BitConverter.ToSingle(BitConverter.GetBytes(data), 0);
-                    return f.ToString();
-                case DATA_TYPE.TYPE_INT_COLOR_ARGB8:
-                case DATA_TYPE.TYPE_INT_COLOR_ARGB4:
+                    return f.ToString(CultureInfo.InvariantCulture);
                 case DATA_TYPE.TYPE_INT_COLOR_RGB4:
                 case DATA_TYPE.TYPE_INT_COLOR_RGB8:
-                    string hex = data.ToString("X8");
-                    return "#" + hex;
+                    return "#" + (data | 0xFF000000u).ToString("X8");
+                case DATA_TYPE.TYPE_INT_COLOR_ARGB8:
+                case DATA_TYPE.TYPE_INT_COLOR_ARGB4:
+                    return "#" + data.ToString("X8");
                 default:
-                    return data.ToString();
+                    return data.ToString(CultureInfo.InvariantCulture);
             }
         }
 
@@ -1732,49 +2331,89 @@ namespace ApkQuickReader
         }
 
         private string QuickSearchStringPool(byte[] bytes, uint id) {
-            if (id == 0xffffffff) return "";
+            if (id == 0xffffffff || bytes == null || bytes.Length < 8) return "";
             using (MemoryStream ms = new MemoryStream(bytes))
             using (BinaryReader br = new BinaryReader(ms)) {
-                RES_TYPE chunkType = (RES_TYPE)br.ReadInt16();
-                short headerSize = br.ReadInt16();
+                RES_TYPE chunkType = (RES_TYPE)br.ReadUInt16();
+                int headerSize = br.ReadUInt16();
+                int rootChunkSize = br.ReadInt32();
+                if (headerSize < 8 || headerSize > ms.Length) {
+                    return "";
+                }
+                long endPos = (rootChunkSize >= headerSize && rootChunkSize <= ms.Length) ? rootChunkSize : ms.Length;
                 ms.Seek(headerSize, SeekOrigin.Begin);
 
-                while (ms.Position < ms.Length) {
+                while (ms.Position + 8 <= endPos) {
                     long chunkPos = ms.Position;
-                    chunkType = (RES_TYPE)br.ReadInt16();
-                    headerSize = br.ReadInt16();
+                    chunkType = (RES_TYPE)br.ReadUInt16();
+                    headerSize = br.ReadUInt16();
                     int chunkSize = br.ReadInt32();
+                    if (headerSize < 8 || chunkSize < headerSize || chunkPos + chunkSize > endPos) {
+                        break;
+                    }
+                    long nextChunkPos = chunkPos + chunkSize;
+
                     if (chunkType == RES_TYPE.RES_STRING_POOL_TYPE) {
-                        int stringcount = br.ReadInt32();
-                        int stylecount = br.ReadInt32();
+                        if (headerSize < 28 || chunkSize < 28) {
+                            return "";
+                        }
+                        uint stringcount = br.ReadUInt32();
+                        br.ReadUInt32(); // stylecount
                         int flags = br.ReadInt32();
                         bool isUTF_8 = (flags & (1 << 8)) != 0;
-                        int stringStart = br.ReadInt32();
-                        ms.Seek(4 + id*4, SeekOrigin.Current);
-                        int stringPos = br.ReadInt32();
-                        ms.Seek(chunkPos + stringStart + stringPos, SeekOrigin.Begin);
+                        uint stringStart = br.ReadUInt32();
+                        br.ReadUInt32(); // styleStart
+
+                        if (id >= stringcount) {
+                            return "";
+                        }
+
+                        long indexPos = chunkPos + headerSize + (long)id * 4;
+                        if (indexPos + 4 > nextChunkPos) {
+                            return "";
+                        }
+                        ms.Seek(indexPos, SeekOrigin.Begin);
+                        uint stringPos = br.ReadUInt32();
+
+                        long strOffset = chunkPos + (long)stringStart + (long)stringPos;
+                        if (strOffset < chunkPos + headerSize || strOffset >= nextChunkPos) {
+                            return "";
+                        }
+                        ms.Seek(strOffset, SeekOrigin.Begin);
+
                         if (isUTF_8) {
+                            if (ms.Position >= nextChunkPos) return "";
                             int u16len = br.ReadByte(); // u16len
-                            if ((u16len & 0x80) != 0) {// larger than 128
+                            if ((u16len & 0x80) != 0) { // larger than 128
+                                if (ms.Position >= nextChunkPos) return "";
                                 u16len = ((u16len & 0x7F) << 8) + br.ReadByte();
                             }
 
+                            if (ms.Position >= nextChunkPos) return "";
                             int u8len = br.ReadByte(); // u8len
-                            if ((u8len & 0x80) != 0) {// larger than 128
+                            if ((u8len & 0x80) != 0) { // larger than 128
+                                if (ms.Position >= nextChunkPos) return "";
                                 u8len = ((u8len & 0x7F) << 8) + br.ReadByte();
                             }
+                            if (u8len < 0 || ms.Position + u8len > nextChunkPos) {
+                                return "";
+                            }
                             return Encoding.UTF8.GetString(br.ReadBytes(u8len));
-                        } else // UTF_16
-                        {
+                        } else { // UTF_16
+                            if (ms.Position + 2 > nextChunkPos) return "";
                             int u16len = br.ReadUInt16();
-                            if ((u16len & 0x8000) != 0) {// larger than 32768
+                            if ((u16len & 0x8000) != 0) { // larger than 32768
+                                if (ms.Position + 2 > nextChunkPos) return "";
                                 u16len = ((u16len & 0x7FFF) << 16) + br.ReadUInt16();
                             }
-
-                            return Encoding.Unicode.GetString(br.ReadBytes(u16len * 2));
+                            long byteLen = (long)u16len * 2;
+                            if (u16len < 0 || byteLen > nextChunkPos - ms.Position) {
+                                return "";
+                            }
+                            return Encoding.Unicode.GetString(br.ReadBytes((int)byteLen));
                         }
                     } else {
-                        ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin);
+                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
                     }
                 }
                 return "";
@@ -1782,187 +2421,265 @@ namespace ApkQuickReader
         }
 
         private string QuickSearchCompressedXMlResMap(byte[] xml, uint id) {
-            if (id == 0xffffffff) return "";
+            if (id == 0xffffffff || xml == null || xml.Length < 8) return "";
             using (MemoryStream ms = new MemoryStream(xml))
             using (BinaryReader br = new BinaryReader(ms)) {
-                RES_TYPE chunkType = (RES_TYPE)br.ReadInt16();
-                short headerSize = br.ReadInt16();
+                RES_TYPE chunkType = (RES_TYPE)br.ReadUInt16();
+                int headerSize = br.ReadUInt16();
+                int rootChunkSize = br.ReadInt32();
+                if (headerSize < 8 || headerSize > ms.Length) {
+                    return "";
+                }
+                long endPos = (rootChunkSize >= headerSize && rootChunkSize <= ms.Length) ? rootChunkSize : ms.Length;
                 ms.Seek(headerSize, SeekOrigin.Begin);
 
-                while (ms.Position < ms.Length) {
+                while (ms.Position + 8 <= endPos) {
                     long chunkPos = ms.Position;
-                    chunkType = (RES_TYPE)br.ReadInt16();
-                    headerSize = br.ReadInt16();
+                    chunkType = (RES_TYPE)br.ReadUInt16();
+                    headerSize = br.ReadUInt16();
                     int chunkSize = br.ReadInt32();
+                    if (headerSize < 8 || chunkSize < headerSize || chunkPos + chunkSize > endPos) {
+                        break;
+                    }
+                    long nextChunkPos = chunkPos + chunkSize;
 
                     if (chunkType == RES_TYPE.RES_XML_RESOURCE_MAP_TYPE) {
-                        //Resource map
-                        ms.Seek(id * 4, SeekOrigin.Current);
-                        string result = Enum.GetName(typeof(R_attr), br.ReadUInt32());
-                        if (result != null)
-                            return result;
-                        else
+                        long entryPos = chunkPos + headerSize + (long)id * 4;
+                        if (entryPos + 4 > nextChunkPos) {
                             return "";
+                        }
+                        ms.Seek(entryPos, SeekOrigin.Begin);
+                        string result = Enum.GetName(typeof(R_attr), br.ReadUInt32());
+                        return result ?? "";
                     } else {
-                        ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin);
+                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
                     }
                 }
                 return "";
             }
         }
 
-        /// <summary>
-        /// Get culture info from string
-        /// </summary>
-        /// <param name="code"></param>
-        /// <returns></returns>
-        private CultureInfo getCulture(byte[] code) {
-            string language;
-            string country;
-            byte[] decode;
-            if (code[1] > 0x80) { // ISO-639-2
-                decode = new byte[3];
-                decode[0] = (byte)(code[0] & 0x1F);
-                decode[1] = (byte)(((code[1] & 0x3) << 3) + (code[0] & 0xE0) >> 1);
-                decode[2] = (byte)((code[1] & 0x7C) >> 2);
-            } else { //ISO-639-1
-                decode = new byte[2];
-                decode[0] = code[0];
-                decode[1] = code[1];
-            }
-            language = System.Text.Encoding.ASCII.GetString(decode);
-            decode = new byte[2];
-            if (code[3] > 0x80) {
-                decode[0] = (byte)(code[2] & 0x1F);
-                decode[1] = (byte)(((code[3] & 0x3) << 3) + (code[2] & 0xE0) >> 1);
-            } else {
-                decode[0] = code[0];
-                decode[1] = code[1];
-            }
-            country = System.Text.Encoding.ASCII.GetString(decode);
-            return new CultureInfo(country + "-" + language);
-        }
-
         // for handling loop reference
+        private const int MaxResourceRecursionDepth = 32;
         private Stack<UInt32> searchstack = new Stack<UInt32>();
         /// <summary>
         /// Find the requested resource, according to config setting, if the config was set.
-        /// This method is NOT HANDLING ANY ERROR, yet!!!!
         /// </summary>
         /// <param name="id">resourceID</param>
-        /// <returns>the resource, in string format, if resource id not found, return null value</returns>
+        /// <returns>the resource, in string format, if resource id not found, return empty ApkResource</returns>
         private ApkResource QuickSearchResource(UInt32 id) {
-            searchstack.Push(id);
             ApkResource res = new ApkResource(id);
+            if (resources == null || resources.Length < 12) {
+                return res;
+            }
+            if (searchstack.Count >= MaxResourceRecursionDepth || searchstack.Contains(id)) {
+                return res;
+            }
 
-            using (MemoryStream ms = new MemoryStream(resources))
-            using (BinaryReader br = new BinaryReader(ms)) {
-                ms.Seek(8, SeekOrigin.Begin); // jump type/headersize/chunksize
-                int packageCount = br.ReadInt32();
-                // comes to stringpool chunk, skipit
-                long stringPoolPos = ms.Position;
-                ms.Seek(4, SeekOrigin.Current);
-                int stringPoolSize = br.ReadInt32();
-                ms.Seek(stringPoolSize - 8, SeekOrigin.Current); // jump to the end
+            searchstack.Push(id);
+            try {
+                using (MemoryStream ms = new MemoryStream(resources))
+                using (BinaryReader br = new BinaryReader(ms)) {
+                    br.ReadUInt16(); // table type
+                    int tableHeaderSize = br.ReadUInt16();
+                    int tableSize = br.ReadInt32();
+                    int packageCount = br.ReadInt32();
+                    if (tableHeaderSize < 12 || tableHeaderSize > ms.Length || packageCount <= 0) {
+                        return res;
+                    }
+                    long tableEnd = (tableSize >= tableHeaderSize && tableSize <= ms.Length) ? tableSize : ms.Length;
+                    ms.Seek(tableHeaderSize, SeekOrigin.Begin);
 
-                //Package chunk now
-                for (int pack = 0; pack < packageCount; pack++) {
-                    long PackChunkPos = ms.Position;
-                    ms.Seek(2, SeekOrigin.Current); // jump type/headersize
-                    int headerSize = br.ReadInt16();
-                    int PackChunkSize = br.ReadInt32();
-                    int packID = br.ReadInt32();
+                    // comes to stringpool chunk, skip it
+                    if (ms.Position + 8 > tableEnd) {
+                        return res;
+                    }
+                    long stringPoolPos = ms.Position;
+                    ms.Seek(2, SeekOrigin.Current); // type
+                    int spHeaderSize = br.ReadUInt16();
+                    int stringPoolSize = br.ReadInt32();
+                    if (spHeaderSize < 8 || stringPoolSize < spHeaderSize || stringPoolPos + stringPoolSize > tableEnd) {
+                        return res;
+                    }
+                    ms.Seek(stringPoolPos + stringPoolSize, SeekOrigin.Begin);
 
-                    if (packID != res.PackageID) { // check if the resource is in this pack
-                                                   // goto next chunk
-                        ms.Seek(PackChunkPos + PackChunkSize, SeekOrigin.Begin);
-                        continue;
-                    } else {
-                        //ms.Seek(128*2, SeekOrigin.Current); // skip name
-                        //int typeStringsPos = br.ReadInt32();
-                        //ms.Seek(4,SeekOrigin.Current);    // skip lastpublictype
-                        //int keyStringsPos = br.ReadInt32();
-                        //ms.Seek(4, SeekOrigin.Current);  // skip lastpublickey
+                    // Package chunks
+                    for (int pack = 0; pack < packageCount && ms.Position + 12 <= tableEnd; pack++) {
+                        long PackChunkPos = ms.Position;
+                        RES_TYPE packType = (RES_TYPE)br.ReadUInt16();
+                        int headerSize = br.ReadUInt16();
+                        int PackChunkSize = br.ReadInt32();
+                        if (headerSize < 12 || PackChunkSize < headerSize || PackChunkPos + PackChunkSize > tableEnd) {
+                            break;
+                        }
+                        long packEnd = PackChunkPos + PackChunkSize;
+
+                        if (packType != RES_TYPE.RES_TABLE_PACKAGE_TYPE) {
+                            ms.Seek(packEnd, SeekOrigin.Begin);
+                            continue;
+                        }
+
+                        uint packID = br.ReadUInt32();
+                        if (packID != res.PackageID) {
+                            ms.Seek(packEnd, SeekOrigin.Begin);
+                            continue;
+                        }
+
                         ms.Seek(PackChunkPos + headerSize, SeekOrigin.Begin);
 
                         // skip typestring chunk
+                        if (ms.Position + 8 > packEnd) break;
+                        long tsPos = ms.Position;
                         ms.Seek(4, SeekOrigin.Current);
-                        ms.Seek(br.ReadInt32() - 8, SeekOrigin.Current); // jump to the end
-                                                                         // skip keystring chunk
+                        int tsSize = br.ReadInt32();
+                        if (tsSize < 8 || tsPos + tsSize > packEnd) break;
+                        ms.Seek(tsPos + tsSize, SeekOrigin.Begin);
+
+                        // skip keystring chunk
+                        if (ms.Position + 8 > packEnd) break;
+                        long ksPos = ms.Position;
                         ms.Seek(4, SeekOrigin.Current);
-                        ms.Seek(br.ReadInt32() - 8, SeekOrigin.Current); // jump to the end
+                        int ksSize = br.ReadInt32();
+                        if (ksSize < 8 || ksPos + ksSize > packEnd) break;
+                        ms.Seek(ksPos + ksSize, SeekOrigin.Begin);
 
                         // come to typespec chunks and type chunks
-                        // typespec and type chunks may happen in a row.
-                        do {
+                        while (ms.Position + 8 <= packEnd) {
                             long chunkPos = ms.Position;
-                            short chunkType = br.ReadInt16();
-                            headerSize = br.ReadInt16();
+                            RES_TYPE chunkType = (RES_TYPE)br.ReadUInt16();
+                            headerSize = br.ReadUInt16();
                             int chunkSize = br.ReadInt32();
-                            byte typeid;
+                            if (headerSize < 8 || chunkSize < headerSize || chunkPos + chunkSize > packEnd) {
+                                break;
+                            }
+                            long nextChunkPos = chunkPos + chunkSize;
 
-                            if (chunkType == (short)RES_TYPE.RES_TABLE_TYPE_TYPE) {
-                                typeid = br.ReadByte();
+                            if (chunkType == RES_TYPE.RES_TABLE_TYPE_TYPE) {
+                                if (headerSize < 24 || chunkPos + 24 > nextChunkPos) {
+                                    ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                    continue;
+                                }
+                                byte typeid = br.ReadByte();
                                 if (typeid == res.TypeID) {
                                     ms.Seek(3, SeekOrigin.Current); // skip 0
-                                    int entryCount = br.ReadInt32();
-                                    int entryStart = br.ReadInt32();
+                                    uint entryCount = br.ReadUInt32();
+                                    uint entryStart = br.ReadUInt32();
 
                                     // read the config section
                                     int config_size = br.ReadInt32();
+                                    if (config_size < 4 || config_size > chunkSize || ms.Position + (config_size - 4) > nextChunkPos) {
+                                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                        continue;
+                                    }
                                     byte[] conf = br.ReadBytes(config_size - 4);
 
-                                    ms.Seek(chunkPos + headerSize + res.EntryID * 4, SeekOrigin.Begin);
-                                    //ms.Seek(EntryID * 4, SeekOrigin.Current); // goto index
+                                    if (res.EntryID >= entryCount) {
+                                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                        continue;
+                                    }
+                                    long indexPos = chunkPos + headerSize + (long)res.EntryID * 4;
+                                    if (indexPos + 4 > nextChunkPos) {
+                                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                        continue;
+                                    }
+                                    ms.Seek(indexPos, SeekOrigin.Begin);
                                     uint entryIndic = br.ReadUInt32();
                                     if (entryIndic == 0xffffffff) {
-                                        ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin);
-                                        continue; //no entry here, go to next chunk
+                                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                        continue; // no entry here, go to next chunk
                                     }
-                                    ms.Seek(chunkPos + entryStart + entryIndic, SeekOrigin.Begin);
 
-                                    // get to the entry
-                                    ms.Seek(11, SeekOrigin.Current); // skip entry size, flags, key, size, 0
+                                    long entryPos = chunkPos + (long)entryStart + (long)entryIndic;
+                                    if (entryPos < chunkPos + headerSize || entryPos + 16 > nextChunkPos) {
+                                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                        continue;
+                                    }
+                                    ms.Seek(entryPos, SeekOrigin.Begin);
+
+                                    ushort entrySize = br.ReadUInt16();
+                                    ushort entryFlags = br.ReadUInt16();
+                                    if (entrySize < 8 || (entryFlags & 0x0001) != 0 || entryPos + entrySize + 8 > nextChunkPos) {
+                                        ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                        continue;
+                                    }
+                                    ms.Seek(entryPos + entrySize + 3, SeekOrigin.Begin); // skip key + Res_value(size, res0)
                                     byte dataType = br.ReadByte();
                                     uint data = br.ReadUInt32();
                                     if (dataType == (byte)DATA_TYPE.TYPE_STRING) {
                                         res.Add(conf, QuickSearchStringPool(resources, data));
                                     } else if (dataType == (byte)DATA_TYPE.TYPE_REFERENCE) {
+                                        if ((data & 0xFF000000u) == 0x01000000u) {
+                                            string fwColor;
+                                            if (TryResolveAndroidFrameworkColor(data, out fwColor)) {
+                                                res.Add(conf, fwColor);
+                                                ms.Seek(nextChunkPos, SeekOrigin.Begin);
+                                                continue;
+                                            }
+                                        }
                                         // the entry is null, or it's referencing in loop, go to next chunk
                                         if (data == 0x00000000 || searchstack.Contains(data)) {
-                                            ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin);
+                                            ms.Seek(nextChunkPos, SeekOrigin.Begin);
                                             continue;
                                         }
                                         res.Add(QuickSearchResource((UInt32)data));
-                                    } else { // I would like to expect we only will recieve TYPE_STRING/TYPE_REFERENCE/any integer type, complex is not considering here,yet
-                                        res.Add(conf, data.ToString());
+                                    } else if (dataType == (byte)DATA_TYPE.TYPE_INT_COLOR_RGB4 ||
+                                               dataType == (byte)DATA_TYPE.TYPE_INT_COLOR_RGB8) {
+                                        res.Add(conf, "#" + (data | 0xFF000000u).ToString("X8"));
+                                    } else if (dataType == (byte)DATA_TYPE.TYPE_INT_COLOR_ARGB8 ||
+                                               dataType == (byte)DATA_TYPE.TYPE_INT_COLOR_ARGB4) {
+                                        res.Add(conf, "#" + data.ToString("X8"));
+                                    } else {
+                                        res.Add(conf, data.ToString(CultureInfo.InvariantCulture));
                                     }
                                 }
                             }
-                            ms.Seek(chunkPos + chunkSize, SeekOrigin.Begin); // skip this chunk
-                        } while (ms.Position < PackChunkPos + PackChunkSize);
+                            ms.Seek(nextChunkPos, SeekOrigin.Begin); // skip this chunk
+                        }
                     }
+                    return res;
                 }
+            } finally {
                 searchstack.Pop();
-                return res;
             }
         }
 
         private int applyFilter(ApkResource r) {
             int best = 0;
+            if (r.configs.Count == 0) {
+                return 0;
+            }
             if (getFlag("Density") != null) {
-                int bestDensity = 0;
+                const int DENSITY_ANY = 65534;
+                const int DENSITY_NONE = 65535;
+                int bestNonSpecial = -1;
+                int bestDensity = -1;
+                int fallback = -1;
                 bool supAI = Utility.GetSetting("SupportAdaptiveIcon", "False") == "True";
                 for (int i = 0; i < r.configs.Count; i++) {
-                    if (!supAI) {
-                        if (r.values[i].ToString().EndsWith(".xml")) break;
+                    string val = r.values[i] != null ? r.values[i].ToString() : "";
+                    if (!supAI && val.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) {
+                        continue;
+                    }
+                    if (fallback < 0) {
+                        fallback = i;
                     }
                     byte[] bytes = r.configs[i];
+                    if (bytes == null || bytes.Length < 12) {
+                        continue;
+                    }
                     int density = bytes[(int)ResourceConfig.Density + 1] * 256 + bytes[(int)ResourceConfig.Density];
+                    if (density == DENSITY_ANY || density == DENSITY_NONE) {
+                        continue;
+                    }
                     if (density > bestDensity) {
                         bestDensity = density;
-                        best = i;
+                        bestNonSpecial = i;
                     }
+                }
+                if (bestNonSpecial >= 0) {
+                    best = bestNonSpecial;
+                } else if (fallback >= 0) {
+                    best = fallback;
                 }
             }
             return best;
@@ -1975,19 +2692,17 @@ namespace ApkQuickReader
             if (disposing) {
                 resources = null;
                 manifest = null;
-                if (zip != null)
-                    zip.Close();
+                if (zip != null) {
+                    zip.Dispose();
+                    zip = null;
+                }
             }
             disposed = true;
             base.Dispose(disposing);
         }
 
         public void Close() {
-            Dispose(true);
-        }
-
-        ~ApkReader() {
-            Dispose(true);
+            Dispose();
         }
         #endregion
     }

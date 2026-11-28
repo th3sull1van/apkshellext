@@ -33,9 +33,7 @@ namespace ApkShellext2 {
             try {
                 Utility.Localize();
                 string TipPattern = Utility.GetSetting("ToolTipPattern", NonLocalizeResources.strInfoTipDefault);
-                bool isapk = SelectedItemPath.EndsWith(".apk");
-                bool isipa = SelectedItemPath.EndsWith(".ipa");
-                
+
                 using (AppPackageReader reader = AppPackageReader.Read(SelectedItemPath)) {
                     return ApkContextMenu.ReplaceVariables(TipPattern, reader);
                 }
@@ -51,14 +49,14 @@ namespace ApkShellext2 {
 
             #region Clean up older versions registry
             try {
-                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"\CLSID\" +
+                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"CLSID\" +
                     type.GUID.ToRegistryString() + @"\InprocServer32")) {
                     if (key != null && key.GetSubKeyNames().Count() != 0) {
                         Console.WriteLine("Found old version in registry, cleaning up ...");
                         foreach (var k in key.GetSubKeyNames()) {
                             if (k != type.Assembly.GetName().Version.ToString()) {
-                                Registry.ClassesRoot.DeleteSubKeyTree(@"\CLSID\" +
-                        type.GUID.ToRegistryString() + @"\InprocServer32\" + k);
+                                Registry.ClassesRoot.DeleteSubKeyTree(@"CLSID\" +
+                                    type.GUID.ToRegistryString() + @"\InprocServer32\" + k);
                             }
                         }
                     }

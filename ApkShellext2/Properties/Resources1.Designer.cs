@@ -658,6 +658,15 @@ namespace ApkShellext2.Properties {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Adaptive icon mask:.
+        /// </summary>
+        internal static string strAdaptiveIconMask {
+            get {
+                return ResourceManager.GetString("strAdaptiveIconMask", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Looks up a localized string similar to Context Menu.
         /// </summary>
         internal static string twContextMenu {

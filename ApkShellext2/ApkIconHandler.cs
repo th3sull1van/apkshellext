@@ -27,8 +27,20 @@ namespace ApkShellext2 {
     [COMServerAssociation(AssociationType.ClassOfExtension, ".appx")]
     public class ApkIconHandler : SharpIconHandler {
         private Bitmap m_icon = null;
+        private string m_iconPath = null;
+        private int m_extractedSize = 0;
+
         protected override Icon GetIcon(bool smallIcon, uint iconSize) {
+            int requestedSize = Math.Max(1, (int)iconSize);
+            if (m_icon != null && (!string.Equals(m_iconPath, SelectedItemPath, StringComparison.OrdinalIgnoreCase) || m_extractedSize < requestedSize)) {
+                m_icon.Dispose();
+                m_icon = null;
+                m_iconPath = null;
+                m_extractedSize = 0;
+            }
+
             if (m_icon == null) {
+                int extractSize = Math.Max(requestedSize, 256);
                 try {
                     using (AppPackageReader reader = AppPackageReader.Read(SelectedItemPath)) {
                         if (reader.Type == AppPackageReader.AppType.iOSApp && Utility.GetSetting("ShowIpaIcon", "True") != "True") {
@@ -38,25 +50,55 @@ namespace ApkShellext2 {
                             Utility.GetSetting("ShowAppxIcon", "False") != "True") {
                             m_icon = Utility.AppTypeIcon(reader.Type);
                         } else {
-                            m_icon = reader.getIcon(new Size((int)iconSize, (int)iconSize));
+                            m_icon = reader.getIcon(new Size(extractSize, extractSize));
                         }
                         if (m_icon == null)
                             throw new Exception("Cannot find Icon for " + Path.GetFileName(SelectedItemPath) + ", draw default");
                     }
-                    if (Utility.GetSetting("ShowOverLayIcon") == "True")
-                        m_icon = Utility.CombineBitmap(m_icon,
-                           Utility.AppTypeIcon(AppPackageReader.getAppType(SelectedItemPath)),
-                           new Rectangle((int)(m_icon.Width * 0.05), 0, (int)(m_icon.Width * 0.95), (int)(m_icon.Height * 0.95)),
-                           new Rectangle(0, (int)m_icon.Height / 2, (int)m_icon.Width / 2, (int)m_icon.Height / 2),
-                           new Size((int)m_icon.Width, (int)m_icon.Height));
+                    if (Utility.GetSetting("ShowOverLayIcon") == "True") {
+                        using (Bitmap overlay = Utility.AppTypeIcon(AppPackageReader.getAppType(SelectedItemPath))) {
+                            if (overlay != null) {
+                                Bitmap combined = Utility.CombineBitmap(m_icon,
+                                    overlay,
+                                    new Rectangle((int)(m_icon.Width * 0.05), 0, (int)(m_icon.Width * 0.95), (int)(m_icon.Height * 0.95)),
+                                    new Rectangle(0, m_icon.Height / 2, m_icon.Width / 2, m_icon.Height / 2),
+                                    new Size(m_icon.Width, m_icon.Height));
+                                m_icon.Dispose();
+                                m_icon = combined;
+                            }
+                        }
+                    }
+                    m_iconPath = SelectedItemPath;
+                    m_extractedSize = extractSize;
                 } catch (Exception ex) {
+                    if (m_icon != null) {
+                        m_icon.Dispose();
+                        m_icon = null;
+                    }
                     Log("Error in reading icon for " + Path.GetFileName(SelectedItemPath) + ", draw default : " + ex.Message);
                     // read error, draw the default icon
-                    m_icon = Utility.AppTypeIcon(AppPackageReader.getAppType(SelectedItemPath));
+                    try {
+                        m_icon = Utility.AppTypeIcon(AppPackageReader.getAppType(SelectedItemPath));
+                        m_iconPath = SelectedItemPath;
+                        m_extractedSize = extractSize;
+                    } catch {
+                        m_icon = null;
+                        m_iconPath = null;
+                        m_extractedSize = 0;
+                    }
                 }
             }
 
-            return Icon.FromHandle(Utility.ResizeBitmap(m_icon, new Size((int)iconSize, (int)iconSize)).GetHicon());
+            if (m_icon == null)
+                return null;
+
+            if (m_icon.Width == requestedSize && m_icon.Height == requestedSize) {
+                return Utility.BitmapToIcon(m_icon);
+            }
+
+            using (Bitmap resized = Utility.ResizeBitmap(m_icon, new Size(requestedSize, requestedSize))) {
+                return Utility.BitmapToIcon(resized);
+            }
         }
 
         [CustomRegisterFunction]
@@ -79,17 +121,16 @@ namespace ApkShellext2 {
                         Registry.ClassesRoot.DeleteSubKeyTree(oldVersionClassName);
                     }
                 }
-                if (oldVersionCLID != "") {
+                if (!string.IsNullOrEmpty(oldVersionCLID)) {
                     using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Classes\CLSID\" + oldVersionCLID)) {
                         if (key != null) {
                             key.Close();
                             Registry.LocalMachine.DeleteSubKeyTree(@"SOFTWARE\Classes\CLSID\" + oldVersionCLID);
                         }
                     }
-                    using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved\" + oldVersionCLID)) {
+                    using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved", true)) {
                         if (key != null) {
-                            key.Close();
-                            Registry.LocalMachine.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved\" + oldVersionCLID);
+                            key.DeleteValue(oldVersionCLID, false);
                         }
                     }
                 }
@@ -101,14 +142,14 @@ namespace ApkShellext2 {
 
             #region Clean up older versions registry
             try {
-                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"\CLSID\" +
+                using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"CLSID\" +
                     type.GUID.ToRegistryString() + @"\InprocServer32")) {
                     if (key != null && key.GetSubKeyNames().Count() != 0) {
                         Console.WriteLine("Found old version in registry, cleaning up ...");
                         foreach (var k in key.GetSubKeyNames()) {
                             if (k != type.Assembly.GetName().Version.ToString()) {
-                                Registry.ClassesRoot.DeleteSubKeyTree(@"\CLSID\" +
-                        type.GUID.ToRegistryString() + @"\InprocServer32\" + k);
+                                Registry.ClassesRoot.DeleteSubKeyTree(@"CLSID\" +
+                                    type.GUID.ToRegistryString() + @"\InprocServer32\" + k);
                             }
                         }
                     }
@@ -142,9 +183,15 @@ namespace ApkShellext2 {
 
             #region Enable debug log
 #if DEBUG
-            using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE", true).CreateSubKey(@"SharpShell", RegistryKeyPermissionCheck.ReadWriteSubTree)) {
-                key.SetValue("LoggingMode", 4);
-                key.SetValue("LogPath", @"%AppData%\apkshellext.log",RegistryValueKind.ExpandString);
+            using (RegistryKey softwareKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE", true)) {
+                if (softwareKey != null) {
+                    using (RegistryKey key = softwareKey.CreateSubKey(@"SharpShell", RegistryKeyPermissionCheck.ReadWriteSubTree)) {
+                        if (key != null) {
+                            key.SetValue("LoggingMode", 4);
+                            key.SetValue("LogPath", @"%AppData%\apkshellext.log", RegistryValueKind.ExpandString);
+                        }
+                    }
+                }
             }
 #endif
             #endregion

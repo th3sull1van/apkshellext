@@ -23,16 +23,44 @@ namespace ApkShellext2 {
         public string currentFile = "";
         private bool formLoaded = false;
         private bool needClearThumbnailCache = false;
+        private Icon _customIcon = null;
+
+        private static readonly string[] AdaptiveIconMaskKeys = new string[] {
+            "Squircle",
+            "RoundedSquare",
+            "Circle",
+            "Teardrop",
+            "Square",
+            "None"
+        };
+
+        private static readonly string[] AdaptiveIconMaskLabels = new string[] {
+            "Squircle (Default)",
+            "Rounded Square",
+            "Circle",
+            "Teardrop",
+            "Square",
+            "None (Full)"
+        };
 
         private void Preferences_Load(object sender, EventArgs e) {
+            formLoaded = false;
             Utility.Localize();
 
             Log("Using setting file from: " + ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.PerUserRoamingAndLocal).FilePath);
 
             #region Initialize text
             this.Text = Resources.strPreferencesCaption;
-            this.Icon = Icon.FromHandle(Utility.ResizeBitmap(Properties.NonLocalizeResources.logo, 16).GetHicon());
-            
+            Icon newIcon;
+            using (Bitmap src = Properties.NonLocalizeResources.logo)
+            using (Bitmap resized = Utility.ResizeBitmap(src, 16)) {
+                newIcon = Utility.BitmapToIcon(resized);
+            }
+            this.Icon = newIcon;
+            if (_customIcon != null)
+                _customIcon.Dispose();
+            _customIcon = newIcon;
+
             btnOK.Text = Resources.btnOK;
 
             // Tree view on the left
@@ -49,39 +77,50 @@ namespace ApkShellext2 {
 
             #region General Panel
             // Dropdown
-            if (!formLoaded) {
+            if (combLanguage.Items.Count == 0) {
                 CultureInfo[] culs = Utility.getSupportedLanguages();
+                CultureInfo currentCulture = Resources.Culture ?? CultureInfo.CurrentUICulture;
                 foreach (var l in culs) {
                     combLanguage.Items.Add(l.NativeName);
-                    if (l.LCID == Thread.CurrentThread.CurrentUICulture.LCID) {
+                    if (l.LCID == currentCulture.LCID) {
                         combLanguage.Text = l.NativeName;
                     }
                 }
-                if (combLanguage.Text == "")
+                if (combLanguage.Text == "" && culs.Length > 0)
                     combLanguage.Text = culs[0].NativeName;
             }
 
             lblLanguage.Text = Resources.strLanguages;
             //lblHelpTranslate.Text;
             lblCurrentVersion.Text = string.Format(Resources.strCurrVersion, Assembly.GetExecutingAssembly().GetName().Version.ToString());
+            Image oldUpdateImage = btnUpdate.Image;
             if (Utility.NewVersionAvailible()) {
                 lblNewVer.Text = string.Format(Resources.strNewVersionAvailible, Utility.GetSetting("LatestVersion"));
                 btnUpdate.Text = Resources.btnUpdate;
-                btnUpdate.Image = Utility.ResizeBitmap(Properties.NonLocalizeResources.iconUpdate, 16);
+                using (Bitmap src = Properties.NonLocalizeResources.iconUpdate) {
+                    btnUpdate.Image = Utility.ResizeBitmap(src, 16);
+                }
                 toolTip1.SetToolTip(btnUpdate, Resources.btnUpdateToolTip);
             } else {
                 lblNewVer.Text = Resources.strGotLatest;
                 btnUpdate.Text = Resources.btnGitHub;
-                btnUpdate.Image = Utility.ResizeBitmap(Properties.NonLocalizeResources.iconGitHub, 16);
+                using (Bitmap src = Properties.NonLocalizeResources.iconGitHub) {
+                    btnUpdate.Image = Utility.ResizeBitmap(src, 16);
+                }
+                toolTip1.SetToolTip(btnUpdate, Resources.strGotoProjectSite);
             }
-
-            //btnUpdate.Visible = false;
-            toolTip1.SetToolTip(btnUpdate, Resources.strGotoProjectSite);
+            if (oldUpdateImage != null)
+                oldUpdateImage.Dispose();
 
             lblHelpTranslate.Text = Resources.strHelpTranslate;
 
+            Image oldPatreonImage = btnPatreon.Image;
             btnPatreon.Text = Resources.strPatreonBtn;
-            btnPatreon.Image = Utility.ResizeBitmap(NonLocalizeResources.Patreon, 16);
+            using (Bitmap src = NonLocalizeResources.Patreon) {
+                btnPatreon.Image = Utility.ResizeBitmap(src, 16);
+            }
+            if (oldPatreonImage != null)
+                oldPatreonImage.Dispose();
             toolTip1.SetToolTip(btnPatreon, Resources.strPatreonTip);
 
             #endregion
@@ -89,17 +128,33 @@ namespace ApkShellext2 {
             #region Icon Panel
             ckShowOverlay.Text = Resources.strShowOverlayIcon;
             toolTip1.SetToolTip(ckShowOverlay, Resources.strShowOverlayIconToolTip);
-            ckShowOverlay.Checked = Utility.GetSetting("ShowOverLayIcon","False")=="True";
+            ckShowOverlay.Checked = Utility.GetSetting("ShowOverLayIcon", "False") == "True";
             ckShowIPA.Text = Resources.strShowIpaIcon;
-            ckShowIPA.Checked = Utility.GetSetting("ShowIpaIcon","True") == "True";
+            ckShowIPA.Checked = Utility.GetSetting("ShowIpaIcon", "True") == "True";
             ckShowAppxIcon.Text = Resources.strShowAppxIcon;
-            ckShowAppxIcon.Checked = Utility.GetSetting("ShowAppxIcon","False") == "True";
+            ckShowAppxIcon.Checked = Utility.GetSetting("ShowAppxIcon", "False") == "True";
             ckStretchThumbnail.Text = Resources.strStretchThumbnail;
-            ckStretchThumbnail.Checked = Utility.GetSetting("StretchThumbnail","True") == "True";
+            ckStretchThumbnail.Checked = Utility.GetSetting("StretchThumbnail", "True") == "True";
             ckEnableThumbnail.Text = Resources.strEnableThumbnail;
             ckEnableThumbnail.Checked = Utility.GetSetting("EnableThumbnail", "True") == "True";
             ckAdaptiveIconSupport.Text = Resources.strSupportAdaptiveIcon;
             ckAdaptiveIconSupport.Checked = Utility.GetSetting("SupportAdaptiveIcon", "False") == "True";
+
+            lblAdaptiveIconMask.Text = Resources.strAdaptiveIconMask;
+            if (combAdaptiveIconMask.Items.Count == 0) {
+                foreach (string label in AdaptiveIconMaskLabels) {
+                    combAdaptiveIconMask.Items.Add(label);
+                }
+            }
+            string savedMask = Utility.GetSetting("AdaptiveIconMask", "Squircle");
+            int selectedMaskIndex = 0;
+            for (int i = 0; i < AdaptiveIconMaskKeys.Length; i++) {
+                if (string.Equals(AdaptiveIconMaskKeys[i], savedMask, StringComparison.OrdinalIgnoreCase)) {
+                    selectedMaskIndex = i;
+                    break;
+                }
+            }
+            combAdaptiveIconMask.SelectedIndex = selectedMaskIndex;
 
             btnClearCache.Text = Resources.strClearCache;
             #endregion
@@ -107,23 +162,21 @@ namespace ApkShellext2 {
             #region ContextMenu Panel
             ckAlwaysShowStore.Text = Resources.strAlwaysShowGooglePlay;
             toolTip1.SetToolTip(ckAlwaysShowStore, Resources.strAlwaysShowGooglePlayToolTip);
-            ckAlwaysShowStore.Checked = Utility.GetSetting("ShowAppStoreWhenMultiSelected") == "True";
-            ckShowMenuIcon.Checked = Utility.GetSetting("ShowMenuIcon") == "True";
+            ckAlwaysShowStore.Checked = Utility.GetSetting("ShowAppStoreWhenMultiSelected", "True") == "True";
+            ckShowMenuIcon.Checked = Utility.GetSetting("ShowMenuIcon", "True") == "True";
             ckShowMenuIcon.Text = Resources.strShowContextMenuIcon;
-            ckShowNewVersionInfo.Checked = Utility.GetSetting("ShowNewVersion") == "True";
+            ckShowNewVersionInfo.Checked = Utility.GetSetting("ShowNewVersion", "True") == "True";
             ckShowNewVersionInfo.Text = Resources.strShowNewVerInfo;
-            ckShowGoogle.Checked = Utility.GetSetting("ShowGooglePlay") == "True";
+            ckShowGoogle.Checked = Utility.GetSetting("ShowGooglePlay", "True") == "True";
             ckShowGoogle.Text = Resources.strShowGooglePlay;
-            ckShowAM.Checked = Utility.GetSetting("ShowApkMirror") == "True";
+            ckShowAM.Checked = Utility.GetSetting("ShowApkMirror", "False") == "True";
             ckShowAM.Text = Resources.strShowApkMirror;
-            ckShowAmazon.Checked = Utility.GetSetting("ShowAmazonStore") == "True";
+            ckShowAmazon.Checked = Utility.GetSetting("ShowAmazonStore", "True") == "True";
             ckShowAmazon.Text = Resources.strShowAmazonStore;
-            ckShowApple.Checked = Utility.GetSetting("ShowAppleStore") == "True";
+            ckShowApple.Checked = Utility.GetSetting("ShowAppleStore", "True") == "True";
             ckShowApple.Text = Resources.strShowAppleStore;
-            ckShowMS.Checked = Utility.GetSetting("ShowMSStore") == "True";
+            ckShowMS.Checked = Utility.GetSetting("ShowMSStore", "True") == "True";
             ckShowMS.Text = Resources.strShowMSStore;
-            ckShowAM.Checked = Utility.GetSetting("ShowApkMirror") == "True";
-            ckShowAM.Text = Resources.strShowApkMirror;
             #endregion
 
             #region Renaming Panel
@@ -132,7 +185,6 @@ namespace ApkShellext2 {
             txtRenamePattern.Text = Utility.GetSetting("RenamePattern", NonLocalizeResources.strRenamePatternDefault);
 
             btnResetRenamePattern.Text = Resources.btnResetPattern;
-            btnResetRenamePattern_Click(this, new EventArgs());
 
             ckReplaceSpace.Text = Resources.strReplaceSpaceWith_;
             ckReplaceSpace.Checked = Utility.GetSetting("ReplaceSpace", "False") == "True";
@@ -143,7 +195,7 @@ namespace ApkShellext2 {
             #region ToolTip Panel
             lblInfoTipPattern.Text = Resources.strInfoTipPattern;
             txtToolTipPattern.Text = Utility.GetSetting("ToolTipPattern", NonLocalizeResources.strInfoTipDefault);
-            
+
             btnResetInfoTipPattern.Text = Resources.btnResetPattern;
 
             llbInfoTipPattVar.Text = Resources.strReferToWiki;
@@ -169,42 +221,42 @@ namespace ApkShellext2 {
         }
 
         private void combLanguage_SelectedIndexChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             CultureInfo[] culs = Utility.getSupportedLanguages();
+            if (combLanguage.SelectedIndex < 0 || combLanguage.SelectedIndex >= culs.Length)
+                return;
             CultureInfo cul = culs[combLanguage.SelectedIndex];
             Utility.SaveSetting("Language", cul.Name);
-            if (formLoaded)
-                this.OnLoad(e);
+            this.OnLoad(e);
         }
 
         private void ckShowIPA_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowIpaIcon", ckShowIPA.Checked);
             Utility.refreshShell();
         }
 
         private void ckShowAppxIcon_CheckedChanged(object sender, EventArgs e) {
-
-            Utility.SaveSetting("ShowAppxIcon",ckShowAppxIcon.Checked);       
-            SharpShell.Interop.Shell32.SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+            if (!formLoaded) return;
+            Utility.SaveSetting("ShowAppxIcon", ckShowAppxIcon.Checked);
+            Utility.refreshShell();
         }
 
         private void ckShowOverlay_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowOverLayIcon", ckShowOverlay.Checked);
-            if (formLoaded) {
-                SharpShell.Interop.Shell32.SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
-                if (Utility.GetSetting("EnableThumbnail")=="True")
-                    needClearThumbnailCache = true;
-            }
-        }
-
-        private void btnUpdate_Click(object sender, EventArgs e) {
-            System.Diagnostics.Process.Start(string.Format(NonLocalizeResources.urlGithubHomeWithVersion, Assembly.GetExecutingAssembly().GetName().Version.ToString()));
+            Utility.refreshShell();
+            if (Utility.GetSetting("EnableThumbnail") == "True")
+                needClearThumbnailCache = true;
         }
 
         private void ckShowMenuIcon_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowMenuIcon", ckShowMenuIcon.Checked);
         }
 
         private void ckShowPlay_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowAppStoreWhenMultiSelected", ckAlwaysShowStore.Checked);
         }
 
@@ -224,7 +276,8 @@ namespace ApkShellext2 {
                 pnlInfoTip.Visible = true;
                 btnResetInfoTipPattern.Visible = true;
             }
-            Utility.SaveSetting("LastPanel", twLeft.SelectedNode.Index);
+            if (formLoaded)
+                Utility.SaveSetting("LastPanel", twLeft.SelectedNode.Index);
         }
 
         private void btnOK_Click(object sender, EventArgs e) {
@@ -238,10 +291,12 @@ namespace ApkShellext2 {
         }
 
         private void ckShowAmazon_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowAmazonStore", ckShowAmazon.Checked);
         }
 
         private void ckbShowGoogle_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowGooglePlay", ckShowGoogle.Checked);
         }
 
@@ -250,44 +305,63 @@ namespace ApkShellext2 {
         }
 
         private void btnResetRenamePattern_Click(object sender, EventArgs e) {
-            txtRenamePattern.Text = Utility.GetSetting("RenamePattern", NonLocalizeResources.strRenamePatternDefault);
+            txtRenamePattern.Text = NonLocalizeResources.strRenamePatternDefault;
         }
 
         private void ckShowApple_CheckedChanged(object sender, EventArgs e) {
-            Utility.SaveSetting("ShowAppleStore",ckShowGoogle.Checked);
+            if (!formLoaded) return;
+            Utility.SaveSetting("ShowAppleStore", ckShowApple.Checked);
         }
 
         private void ckShowMS_CheckedChanged(object sender, EventArgs e) {
-            Utility.SaveSetting("ShowMSStore", ckShowGoogle.Checked);
+            if (!formLoaded) return;
+            Utility.SaveSetting("ShowMSStore", ckShowMS.Checked);
         }
 
         private void ckShowAM_CheckedChanged(object sender, EventArgs e) {
-            Utility.SaveSetting("ShowApkMirror", ckShowGoogle.Checked);
+            if (!formLoaded) return;
+            Utility.SaveSetting("ShowApkMirror", ckShowAM.Checked);
         }
 
         private bool RenamePatternIsDirty = false;
         private void txtRename_TextChanged(object sender, EventArgs e) {
-                RenamePatternIsDirty = formLoaded;
+            RenamePatternIsDirty = formLoaded;
         }
 
         private bool ToolTipPatternIsDirty = false;
         private void txtToolTipPattern_TextChanged(object sender, EventArgs e) {
-                ToolTipPatternIsDirty = formLoaded;
+            ToolTipPatternIsDirty = formLoaded;
         }
 
         private void Preferences_FormClosed(object sender, FormClosedEventArgs e) {
+            if (_customIcon != null) {
+                this.Icon = null;
+                _customIcon.Dispose();
+                _customIcon = null;
+            }
+            if (btnUpdate.Image != null) {
+                Image img = btnUpdate.Image;
+                btnUpdate.Image = null;
+                img.Dispose();
+            }
+            if (btnPatreon.Image != null) {
+                Image img = btnPatreon.Image;
+                btnPatreon.Image = null;
+                img.Dispose();
+            }
             if (needClearThumbnailCache) {
                 if (System.Windows.Forms.MessageBox.Show(
                     Resources.dialogNeedClearCache,
                     Resources.strClearCache,
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Exclamation) == DialogResult.Yes) {
-                        btnClearCache_Click(sender, new EventArgs());
+                    btnClearCache_Click(sender, new EventArgs());
                 }
             }
         }
 
         private void ckReplaceSpace_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ReplaceSpace", ckReplaceSpace.Checked);
             txtReplaceWhiteSpace.Enabled = ckReplaceSpace.Checked;
         }
@@ -297,7 +371,7 @@ namespace ApkShellext2 {
         }
 
         private void btnUpdate_Click_1(object sender, EventArgs e) {
-            System.Diagnostics.Process.Start(string.Format(Properties.NonLocalizeResources.urlGithubHomeWithVersion,Assembly.GetExecutingAssembly().GetName().Version.ToString()));
+            System.Diagnostics.Process.Start(string.Format(Properties.NonLocalizeResources.urlGithubHomeWithVersion, Assembly.GetExecutingAssembly().GetName().Version.ToString()));
         }
 
         private void llbInfoTipPattVar_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e) {
@@ -305,8 +379,9 @@ namespace ApkShellext2 {
         }
 
         private void ckStretchIcon_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("StretchThumbnail", ckStretchThumbnail.Checked);
-            needClearThumbnailCache = formLoaded;
+            needClearThumbnailCache = true;
         }
 
         private void lblHelpTranslate_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e) {
@@ -314,8 +389,9 @@ namespace ApkShellext2 {
         }
 
         private void ckEnableThumbnail_CheckedChanged(object sender, EventArgs e) {
-            Utility.SaveSetting("EnableThumbnail",ckEnableThumbnail.Checked);
-            needClearThumbnailCache = formLoaded;
+            if (!formLoaded) return;
+            Utility.SaveSetting("EnableThumbnail", ckEnableThumbnail.Checked);
+            needClearThumbnailCache = true;
         }
 
         private void Log(string message) {
@@ -328,23 +404,34 @@ namespace ApkShellext2 {
                     Resources.strClearCache,
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Exclamation) == DialogResult.Yes) {
-                Process process = new Process();
-                string path = Path.GetTempPath() + "\\clearcache.bat";
-                File.WriteAllText(path, NonLocalizeResources.cmdClearCache);
-                process.StartInfo.FileName = path;
-                process.StartInfo.UseShellExecute = true;
-                process.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-                process.Start();
+                ProcessStartInfo startInfo = new ProcessStartInfo {
+                    FileName = "cmd.exe",
+                    Arguments = "/c " + NonLocalizeResources.cmdClearCache,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using (Process.Start(startInfo)) { }
             }
         }
 
         private void CkShowNewVersionInfo_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("ShowNewVersion", ckShowNewVersionInfo.Checked);
         }
 
         private void CkAdaptiveIconSupport_CheckedChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
             Utility.SaveSetting("SupportAdaptiveIcon", ckAdaptiveIconSupport.Checked);
-            needClearThumbnailCache = formLoaded;
+            needClearThumbnailCache = true;
+        }
+
+        private void combAdaptiveIconMask_SelectedIndexChanged(object sender, EventArgs e) {
+            if (!formLoaded) return;
+            if (combAdaptiveIconMask.SelectedIndex < 0 || combAdaptiveIconMask.SelectedIndex >= AdaptiveIconMaskKeys.Length)
+                return;
+            Utility.SaveSetting("AdaptiveIconMask", AdaptiveIconMaskKeys[combAdaptiveIconMask.SelectedIndex]);
+            Utility.refreshShell();
+            needClearThumbnailCache = true;
         }
 
         private void Label1_Click(object sender, EventArgs e) {

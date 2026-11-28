@@ -3,6 +3,7 @@
 
 # User-specific files
 *.suo
+*.csproj.user
 #*.user
 *.userosscache
 *.sln.docstates
@@ -157,6 +158,7 @@ ClientBin/
 *.dbmdl
 *.dbproj.schemaview
 *.pfx
+*.snk
 *.publishsettings
 node_modules/
 

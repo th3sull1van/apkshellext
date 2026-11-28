@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using ICSharpCode.SharpZipLib.Zip;
+using System.IO.Compression;
 using System.Xml;
 using System.IO;
 using System.Drawing;
@@ -13,16 +13,17 @@ namespace ApkShellext2 {
     /// Read AppxBundle
     /// </summary>
     public class AppxBundleReader :AppPackageReader {
-        private ZipFile zip;
+        private ZipArchive zip;
+        private MemoryStream appxStream;
         private AppxReader appxReader= null;
 
         private const string AppxBundleManifestXml = @"AppxMetadata/AppxBundleManifest.xml";
-        private const string ElemIdentity = @"Identity";
+        //private const string ElemIdentity = @"Identity";
         //private const string ElemProperties = @"Properties";
         //private const string ElemDisplayName = @"DisplayName";
         private const string ElemPackage = @"Package";
         //private const string AttrVersion = @"Version";
-        private const string AttrName = @"Name";
+        //private const string AttrName = @"Name";
         //private const string AttrPublisher = @"Publisher";
         private const string AttrType = @"Type";
         private const string ValApplication = @"application";
@@ -30,42 +31,59 @@ namespace ApkShellext2 {
 
         public AppxBundleReader(Stream stream) {
             FileName = "";
-            openFile(stream);
+            try {
+                openFile(stream, true);
+            } catch {
+                Dispose();
+                throw;
+            }
         }
 
         public AppxBundleReader(string path) {
             FileName = path;
-            openFile(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
+            FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try {
+                openFile(fs, false);
+            } catch {
+                Dispose();
+                fs.Dispose();
+                throw;
+            }
         }
 
-        private void openFile(Stream stream) {
+        private void openFile(Stream stream, bool leaveOpen) {
             string appxFileName = "";
-            zip = new ZipFile(stream);
-            ZipEntry en = zip.GetEntry(AppxBundleManifestXml);
+            zip = OpenZipArchive(stream, leaveOpen);
+            ZipArchiveEntry en = FindZipEntry(zip, AppxBundleManifestXml);
             if (en == null)
                 throw new EntryPointNotFoundException("cannot find " + AppxBundleManifestXml);
 
-            using (XmlReader reader = XmlReader.Create(zip.GetInputStream(en))) {
-                reader.ReadToFollowing(ElemIdentity);
-                reader.MoveToAttribute(AttrName);
-
-                do {
-                    reader.ReadToFollowing(ElemPackage);
-                    reader.MoveToAttribute(AttrType);
-                } while (reader.Value != ValApplication || reader.EOF);
-
-                if (reader.EOF)
-                    throw new Exception("Cannot find application in " + AppxBundleManifestXml);
-
-                reader.MoveToAttribute(AttrFileName);
-                appxFileName = reader.Value;
+            byte[] manifestBytes = ReadZipEntryBytes(en, MaxManifestBytes);
+            XmlReaderSettings settings = new XmlReaderSettings {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 10 * 1024 * 1024
+            };
+            using (MemoryStream ms = new MemoryStream(manifestBytes))
+            using (XmlReader reader = XmlReader.Create(ms, settings)) {
+                while (reader.ReadToFollowing(ElemPackage)) {
+                    if (reader.GetAttribute(AttrType) == ValApplication) {
+                        appxFileName = reader.GetAttribute(AttrFileName);
+                        break;
+                    }
+                }
             }
 
-            en = zip.GetEntry(appxFileName);
+            if (string.IsNullOrEmpty(appxFileName))
+                throw new Exception("Cannot find application in " + AppxBundleManifestXml);
+
+            en = FindZipEntry(zip, appxFileName);
             if (en == null)
                 throw new EntryPointNotFoundException("cannot find appx " + appxFileName);
 
-            appxReader = new AppxReader(zip.GetInputStream(en));
+            byte[] appxBytes = ReadZipEntryBytes(en, MaxNestedPackageBytes);
+            appxStream = new MemoryStream(appxBytes);
+            appxReader = new AppxReader(appxStream);
         }
 
         public override AppPackageReader.AppType Type {
@@ -76,37 +94,37 @@ namespace ApkShellext2 {
 
         public override Bitmap Icon {
             get {
-                return appxReader.Icon;
+                return appxReader != null ? appxReader.Icon : null;
             }
         }
 
         public override string AppName {
             get {
-                return appxReader.AppName;
+                return appxReader != null ? appxReader.AppName : "";
             }
         }
 
         public override string PackageName {
             get {
-                return appxReader.PackageName;
+                return appxReader != null ? appxReader.PackageName : "";
             }
         }
 
         public override string Version {
             get {
-                return appxReader.Version;
+                return appxReader != null ? appxReader.Version : "";
             }
         }
 
         public override string Publisher {
             get {
-                return appxReader.Publisher;
+                return appxReader != null ? appxReader.Publisher : "";
             }
         }
 
         public override string AppID {
             get {
-                return appxReader.AppID;
+                return appxReader != null ? appxReader.AppID : "";
             }
         }
         private bool disposed = false;
@@ -115,20 +133,23 @@ namespace ApkShellext2 {
             if (disposing) {
                 if (appxReader != null) {
                     appxReader.Close();
+                    appxReader = null;
                 }
-                if (zip != null)
-                    zip.Close();
+                if (appxStream != null) {
+                    appxStream.Dispose();
+                    appxStream = null;
+                }
+                if (zip != null) {
+                    zip.Dispose();
+                    zip = null;
+                }
             }
             disposed = true;
             base.Dispose(disposing);
         }
 
         public void Close() {
-            Dispose(true);
-        }
-
-        ~AppxBundleReader() {
-            Dispose(true);
+            Dispose();
         }
     }
 }

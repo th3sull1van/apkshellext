@@ -7,6 +7,7 @@ using System.Drawing;
 using System.Globalization;
 using ApkQuickReader;
 using System.IO;
+using System.IO.Compression;
 
 namespace ApkShellext2 {
     /// <summary>
@@ -19,6 +20,10 @@ namespace ApkShellext2 {
         public const string extIPA = ".ipa";
         public const string extAPPX = ".appx";
         public const string extAPPXBUNDLE = ".appxbundle";
+
+        internal const int MaxManifestBytes = 32 * 1024 * 1024;
+        internal const int MaxImageBytes = 16 * 1024 * 1024;
+        internal const int MaxNestedPackageBytes = 64 * 1024 * 1024;
 
         public enum AppType {
             AndroidApp,
@@ -65,7 +70,9 @@ namespace ApkShellext2 {
         }
 
         public virtual Bitmap getIcon(Size size) {
-            return Utility.ResizeBitmap(Icon, size);
+            using (Bitmap icon = Icon) {
+                return Utility.ResizeBitmap(icon, size);
+            }
         }
 
         // Public implementation of Dispose pattern callable by consumers. 
@@ -85,15 +92,86 @@ namespace ApkShellext2 {
             disposed = true;
         }
 
+        internal static ZipArchive OpenZipArchive(Stream stream, bool leaveOpen) {
+            if (stream == null)
+                throw new ArgumentNullException("stream");
+            if (stream.CanSeek) {
+                return new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen);
+            }
+            MemoryStream ms = new MemoryStream();
+            try {
+                byte[] buffer = new byte[8192];
+                int totalRead = 0;
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0) {
+                    totalRead += read;
+                    if (totalRead > MaxNestedPackageBytes)
+                        throw new InvalidDataException("Stream exceeds maximum allowed size.");
+                    ms.Write(buffer, 0, read);
+                }
+                ms.Position = 0;
+                return new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
+            } catch {
+                ms.Dispose();
+                throw;
+            }
+        }
+
+        internal static ZipArchiveEntry FindZipEntry(ZipArchive zip, string path) {
+            if (zip == null || string.IsNullOrEmpty(path))
+                return null;
+            string normalized = path.Replace('\\', '/').TrimStart('/');
+            ZipArchiveEntry exact = zip.GetEntry(normalized);
+            if (exact != null)
+                return exact;
+            foreach (ZipArchiveEntry entry in zip.Entries) {
+                string entryName = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (string.Equals(entryName, normalized, StringComparison.OrdinalIgnoreCase))
+                    return entry;
+            }
+            return null;
+        }
+
+        internal static byte[] ReadZipEntryBytes(ZipArchiveEntry entry, int maxBytes) {
+            if (entry == null)
+                throw new EntryPointNotFoundException("ZIP entry not found.");
+            if (maxBytes <= 0)
+                throw new ArgumentOutOfRangeException("maxBytes");
+            if (entry.Length > maxBytes)
+                throw new InvalidDataException("ZIP entry exceeds maximum allowed size.");
+
+            using (Stream s = entry.Open())
+            using (MemoryStream ms = new MemoryStream()) {
+                byte[] buffer = new byte[8192];
+                int totalRead = 0;
+                int read;
+                while ((read = s.Read(buffer, 0, buffer.Length)) > 0) {
+                    totalRead += read;
+                    if (totalRead > maxBytes)
+                        throw new InvalidDataException("ZIP entry exceeds maximum allowed size.");
+                    ms.Write(buffer, 0, read);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        internal static Bitmap LoadDetachedBitmap(Stream stream) {
+            if (stream == null)
+                return null;
+            using (Bitmap tmp = new Bitmap(stream)) {
+                return new Bitmap(tmp);
+            }
+        }
+
         public static AppType getAppType(string path) {
             string suffix = Path.GetExtension(path);
-            if (suffix == extAPK) {
+            if (string.Equals(suffix, extAPK, StringComparison.OrdinalIgnoreCase)) {
                 return AppType.AndroidApp;
-            } else if (suffix == extIPA) {
+            } else if (string.Equals(suffix, extIPA, StringComparison.OrdinalIgnoreCase)) {
                 return AppType.iOSApp;
-            } else if (suffix == extAPPXBUNDLE) {
+            } else if (string.Equals(suffix, extAPPXBUNDLE, StringComparison.OrdinalIgnoreCase)) {
                 return AppType.WindowsPhoneAppBundle;
-            } else if (suffix == extAPPX) {
+            } else if (string.Equals(suffix, extAPPX, StringComparison.OrdinalIgnoreCase)) {
                 return AppType.WindowsPhoneApp;
             } else {
                 throw new NotSupportedException(suffix + " type is not supported.");

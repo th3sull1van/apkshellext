@@ -61,11 +61,22 @@ namespace ApkShellext2.Properties {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to taskkill /f /im explorer.exe &amp; cd /d %USERPROFILE%\AppData\Local\Microsoft\Windows\Explorer &amp; attrib -h *.db &amp; del thumbcache_*.db iconcache_*.db &amp; cd /d %USERPROFILE%\AppData\Local &amp; del IconCache.db &amp; start explorer.exe.
+        ///   Looks up a localized string similar to taskkill /f /im explorer.exe &amp; del /a /q &quot;%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db&quot; &quot;%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db&quot; &quot;%LOCALAPPDATA%\IconCache.db&quot; &amp; start explorer.exe.
         /// </summary>
         internal static string cmdClearCache {
             get {
                 return ResourceManager.GetString("cmdClearCache", resourceCulture);
+            }
+        }
+        
+        private static System.Drawing.Bitmap LoadBitmap(string name) {
+            byte[] bytes = ((byte[])(ResourceManager.GetObject(name, resourceCulture)));
+            if (bytes == null) {
+                return null;
+            }
+            using (var ms = new System.IO.MemoryStream(bytes))
+            using (var tmp = new System.Drawing.Bitmap(ms)) {
+                return new System.Drawing.Bitmap(tmp);
             }
         }
         
@@ -74,8 +85,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconAmazonStore {
             get {
-                object obj = ResourceManager.GetObject("iconAmazonStore", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconAmazonStore");
             }
         }
         
@@ -84,8 +94,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconAndroid {
             get {
-                object obj = ResourceManager.GetObject("iconAndroid", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconAndroid");
             }
         }
         
@@ -94,8 +103,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconApkMirror {
             get {
-                object obj = ResourceManager.GetObject("iconApkMirror", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconApkMirror");
             }
         }
         
@@ -104,8 +112,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconApple {
             get {
-                object obj = ResourceManager.GetObject("iconApple", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconApple");
             }
         }
         
@@ -114,8 +121,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconAppStore {
             get {
-                object obj = ResourceManager.GetObject("iconAppStore", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconAppStore");
             }
         }
         
@@ -124,8 +130,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconGitHub {
             get {
-                object obj = ResourceManager.GetObject("iconGitHub", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconGitHub");
             }
         }
         
@@ -134,8 +139,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconGooglePlay {
             get {
-                object obj = ResourceManager.GetObject("iconGooglePlay", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconGooglePlay");
             }
         }
         
@@ -144,8 +148,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconMSStore {
             get {
-                object obj = ResourceManager.GetObject("iconMSStore", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconMSStore");
             }
         }
         
@@ -154,8 +157,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconRename {
             get {
-                object obj = ResourceManager.GetObject("iconRename", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconRename");
             }
         }
         
@@ -164,8 +166,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap iconUpdate {
             get {
-                object obj = ResourceManager.GetObject("iconUpdate", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("iconUpdate");
             }
         }
         
@@ -174,8 +175,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap logo {
             get {
-                object obj = ResourceManager.GetObject("logo", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("logo");
             }
         }
         
@@ -184,8 +184,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap output {
             get {
-                object obj = ResourceManager.GetObject("output", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("output");
             }
         }
         
@@ -194,8 +193,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap Patreon {
             get {
-                object obj = ResourceManager.GetObject("Patreon", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("Patreon");
             }
         }
         
@@ -204,8 +202,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap QR_Scan {
             get {
-                object obj = ResourceManager.GetObject("QR_Scan", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("QR_Scan");
             }
         }
         
@@ -239,7 +236,7 @@ namespace ApkShellext2.Properties {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to http://www.amazon.com/s?k={0}&amp;i=mobile-apps.
+        ///   Looks up a localized string similar to https://www.amazon.com/s?k={0}&amp;i=mobile-apps.
         /// </summary>
         internal static string urlAmazonAppStore {
             get {
@@ -248,7 +245,7 @@ namespace ApkShellext2.Properties {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to http://www.apkmirror.com/?s={0}&amp;searchtype=apk.
+        ///   Looks up a localized string similar to https://www.apkmirror.com/?s={0}&amp;searchtype=apk.
         /// </summary>
         internal static string urlApkMirror {
             get {
@@ -257,7 +254,7 @@ namespace ApkShellext2.Properties {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to http://itunes.apple.com/app/id{0}.
+        ///   Looks up a localized string similar to https://apps.apple.com/app/id{0}.
         /// </summary>
         internal static string urlAppleStore {
             get {
@@ -302,7 +299,7 @@ namespace ApkShellext2.Properties {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to https://www.windowsphone.com/s?appid={0}.
+        ///   Looks up a localized string similar to https://apps.microsoft.com/search?query={0}.
         /// </summary>
         internal static string urlMicrosoftStore {
             get {
@@ -441,8 +438,7 @@ namespace ApkShellext2.Properties {
         /// </summary>
         internal static System.Drawing.Bitmap windows {
             get {
-                object obj = ResourceManager.GetObject("windows", resourceCulture);
-                return ((System.Drawing.Bitmap)(obj));
+                return LoadBitmap("windows");
             }
         }
     }

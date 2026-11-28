@@ -10,8 +10,6 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using ApkShellext2;
 using ApkQuickReader;
-using ICSharpCode.SharpZipLib.Zip;
-using ApkShellext2.ApkChunk;
 using System.Drawing.Drawing2D;
 using System.Text.RegularExpressions;
 
@@ -30,7 +28,6 @@ namespace apkshellextTest
             dialog.Filter = "apkfile|*.apk";
             dialog.ShowDialog();
             textBox1.Text = dialog.FileName;
-            //parseapk();
         }
 
         private void Button2_Click(object sender, EventArgs e) {
@@ -54,8 +51,6 @@ namespace apkshellextTest
             reader.setFlag("ImageSize", 48);
             pictureBox2.Image = reader.Icon;
 
-            //parseapk();
-
             Bitmap b = new Bitmap(1000, 1000);
             using (Graphics g = Graphics.FromImage(b)) {
                 //g.DrawPath(new Pen(Color.Black,1), VectorDrawableRender.Convert2Path("M 100 100 L 300 100 L 200 300 z"));
@@ -73,21 +68,6 @@ namespace apkshellextTest
             pictureBox1.Size = b.Size;
             pictureBox1.Image = b;
             pictureBox1.Size = new Size(100, 100);
-        }
-
-        private void parseapk() {
-            if (File.Exists(textBox1.Text.Trim())) {
-                ZipFile zip = new ZipFile(textBox1.Text);
-                ZipEntry en = zip.GetEntry("androidmanifest.xml");
-                BinaryReader s = new BinaryReader(zip.GetInputStream(en));
-                byte[] bytes = s.ReadBytes((int)en.Size);
-                ApkXMLChunk ck = new ApkXMLChunk(bytes);
-                textBox2.Text = ck.OutputXML();
-
-                //AppPackageReader reader  = AppPackageReader.Read(textBox1.Text);
-                s.Close();
-                zip.Close();
-            }
         }
 
         private void Form1_Load(object sender, EventArgs e) {
